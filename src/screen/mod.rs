@@ -1,0 +1,1516 @@
+//! Screen layer for terminal emulation
+//!
+//! This module implements the VTermScreen layer which manages:
+//! - Screen cell buffers (primary and alternate)
+//! - Damage tracking for efficient rendering
+//! - Scrollback buffer integration
+//! - Cell access and text extraction
+
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
+use std::os::raw::{c_char, c_int, c_void};
+use std::ptr;
+
+use crate::color::VTermColor;
+use crate::state::{
+    BUFIDX_ALTSCREEN, BUFIDX_PRIMARY, VTermProp, VTermState, VTermStateFallbacks, VTermValue,
+};
+use crate::types::{VTERM_MAX_CHARS_PER_CELL, VTermPos, VTermRect};
+use crate::vterm::VTerm;
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+const UNICODE_SPACE: u32 = 0x20;
+
+// ============================================================================
+// Damage Size
+// ============================================================================
+
+/// Damage merge modes
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VTermDamageSize {
+    #[default]
+    Cell = 0,
+    Row = 1,
+    Screen = 2,
+    Scroll = 3,
+}
+
+// ============================================================================
+// Attribute Mask
+// ============================================================================
+
+/// Attribute mask for extent queries
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VTermAttrMask {
+    Bold = 1 << 0,
+    Underline = 1 << 1,
+    Italic = 1 << 2,
+    Blink = 1 << 3,
+    Reverse = 1 << 4,
+    Strike = 1 << 5,
+    Font = 1 << 6,
+    Foreground = 1 << 7,
+    Background = 1 << 8,
+    Conceal = 1 << 9,
+    Small = 1 << 10,
+    Baseline = 1 << 11,
+}
+
+pub const VTERM_ALL_ATTRS_MASK: u32 = (1 << 12) - 1;
+
+// ============================================================================
+// Screen Cell Attributes
+// ============================================================================
+
+/// Screen cell attributes (bitfield)
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VTermScreenCellAttrs {
+    flags: u32,
+}
+
+impl VTermScreenCellAttrs {
+    pub fn bold(&self) -> bool {
+        (self.flags & 0x01) != 0
+    }
+    pub fn set_bold(&mut self, v: bool) {
+        if v {
+            self.flags |= 0x01;
+        } else {
+            self.flags &= !0x01;
+        }
+    }
+
+    pub fn underline(&self) -> u8 {
+        ((self.flags >> 1) & 0x03) as u8
+    }
+    pub fn set_underline(&mut self, v: u8) {
+        self.flags = (self.flags & !(0x03 << 1)) | (((v & 0x03) as u32) << 1);
+    }
+
+    pub fn italic(&self) -> bool {
+        (self.flags & (1 << 3)) != 0
+    }
+    pub fn set_italic(&mut self, v: bool) {
+        if v {
+            self.flags |= 1 << 3;
+        } else {
+            self.flags &= !(1 << 3);
+        }
+    }
+
+    pub fn blink(&self) -> bool {
+        (self.flags & (1 << 4)) != 0
+    }
+    pub fn set_blink(&mut self, v: bool) {
+        if v {
+            self.flags |= 1 << 4;
+        } else {
+            self.flags &= !(1 << 4);
+        }
+    }
+
+    pub fn reverse(&self) -> bool {
+        (self.flags & (1 << 5)) != 0
+    }
+    pub fn set_reverse(&mut self, v: bool) {
+        if v {
+            self.flags |= 1 << 5;
+        } else {
+            self.flags &= !(1 << 5);
+        }
+    }
+
+    pub fn conceal(&self) -> bool {
+        (self.flags & (1 << 6)) != 0
+    }
+    pub fn set_conceal(&mut self, v: bool) {
+        if v {
+            self.flags |= 1 << 6;
+        } else {
+            self.flags &= !(1 << 6);
+        }
+    }
+
+    pub fn strike(&self) -> bool {
+        (self.flags & (1 << 7)) != 0
+    }
+    pub fn set_strike(&mut self, v: bool) {
+        if v {
+            self.flags |= 1 << 7;
+        } else {
+            self.flags &= !(1 << 7);
+        }
+    }
+
+    pub fn font(&self) -> u8 {
+        ((self.flags >> 8) & 0x0F) as u8
+    }
+    pub fn set_font(&mut self, v: u8) {
+        self.flags = (self.flags & !(0x0F << 8)) | (((v & 0x0F) as u32) << 8);
+    }
+
+    pub fn dwl(&self) -> bool {
+        (self.flags & (1 << 12)) != 0
+    }
+    pub fn set_dwl(&mut self, v: bool) {
+        if v {
+            self.flags |= 1 << 12;
+        } else {
+            self.flags &= !(1 << 12);
+        }
+    }
+
+    pub fn dhl(&self) -> u8 {
+        ((self.flags >> 13) & 0x03) as u8
+    }
+    pub fn set_dhl(&mut self, v: u8) {
+        self.flags = (self.flags & !(0x03 << 13)) | (((v & 0x03) as u32) << 13);
+    }
+
+    pub fn small(&self) -> bool {
+        (self.flags & (1 << 15)) != 0
+    }
+    pub fn set_small(&mut self, v: bool) {
+        if v {
+            self.flags |= 1 << 15;
+        } else {
+            self.flags &= !(1 << 15);
+        }
+    }
+
+    pub fn baseline(&self) -> u8 {
+        ((self.flags >> 16) & 0x03) as u8
+    }
+    pub fn set_baseline(&mut self, v: u8) {
+        self.flags = (self.flags & !(0x03 << 16)) | (((v & 0x03) as u32) << 16);
+    }
+}
+
+// ============================================================================
+// Screen Cell (Public FFI type)
+// ============================================================================
+
+/// Public screen cell type for FFI
+#[repr(C)]
+#[derive(Clone)]
+pub struct VTermScreenCell {
+    pub chars: [u32; VTERM_MAX_CHARS_PER_CELL],
+    pub width: c_char,
+    pub attrs: VTermScreenCellAttrs,
+    pub fg: VTermColor,
+    pub bg: VTermColor,
+}
+
+impl Default for VTermScreenCell {
+    fn default() -> Self {
+        Self {
+            chars: [0; VTERM_MAX_CHARS_PER_CELL],
+            width: 1,
+            attrs: VTermScreenCellAttrs::default(),
+            fg: VTermColor::default(),
+            bg: VTermColor::default(),
+        }
+    }
+}
+
+// ============================================================================
+// Internal Screen Pen
+// ============================================================================
+
+/// Internal pen state for screen cells
+#[derive(Debug, Clone, Copy, Default)]
+struct ScreenPen {
+    fg: VTermColor,
+    bg: VTermColor,
+    bold: bool,
+    underline: u8,
+    italic: bool,
+    blink: bool,
+    reverse: bool,
+    conceal: bool,
+    strike: bool,
+    font: u8,
+    small: bool,
+    baseline: u8,
+    protected_cell: bool,
+    dwl: bool,
+    dhl: u8,
+}
+
+// ============================================================================
+// Internal Screen Cell
+// ============================================================================
+
+/// Internal screen cell representation
+#[derive(Clone)]
+struct ScreenCell {
+    chars: [u32; VTERM_MAX_CHARS_PER_CELL],
+    pen: ScreenPen,
+}
+
+impl Default for ScreenCell {
+    fn default() -> Self {
+        Self {
+            chars: [0; VTERM_MAX_CHARS_PER_CELL],
+            pen: ScreenPen::default(),
+        }
+    }
+}
+
+// ============================================================================
+// Screen Callbacks
+// ============================================================================
+
+/// Screen layer callbacks
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VTermScreenCallbacks {
+    pub damage: Option<unsafe extern "C" fn(VTermRect, *mut c_void) -> c_int>,
+    pub moverect: Option<unsafe extern "C" fn(VTermRect, VTermRect, *mut c_void) -> c_int>,
+    pub movecursor: Option<unsafe extern "C" fn(VTermPos, VTermPos, c_int, *mut c_void) -> c_int>,
+    pub settermprop: Option<unsafe extern "C" fn(VTermProp, *mut VTermValue, *mut c_void) -> c_int>,
+    pub bell: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub resize: Option<unsafe extern "C" fn(c_int, c_int, *mut c_void) -> c_int>,
+    pub sb_pushline:
+        Option<unsafe extern "C" fn(c_int, *const VTermScreenCell, *mut c_void) -> c_int>,
+    pub sb_popline: Option<unsafe extern "C" fn(c_int, *mut VTermScreenCell, *mut c_void) -> c_int>,
+    pub sb_clear: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+}
+
+// ============================================================================
+// VTermScreen
+// ============================================================================
+
+/// Screen layer structure
+pub struct VTermScreen {
+    vt: *mut VTerm,
+    state: *mut VTermState,
+
+    callbacks: Option<*const VTermScreenCallbacks>,
+    cbdata: *mut c_void,
+
+    damage_merge: VTermDamageSize,
+    damaged: VTermRect,
+    pending_scrollrect: VTermRect,
+    pending_scroll_downward: c_int,
+    pending_scroll_rightward: c_int,
+
+    rows: c_int,
+    cols: c_int,
+
+    global_reverse: bool,
+    reflow: bool,
+
+    buffers: [Option<Vec<ScreenCell>>; 2],
+    buffer_idx: usize,
+
+    sb_buffer: Vec<VTermScreenCell>,
+
+    pen: ScreenPen,
+}
+
+impl VTermScreen {
+    /// Create a new screen
+    pub fn new(vt: *mut VTerm, state: *mut VTermState, rows: c_int, cols: c_int) -> Self {
+        let buffer_size = (rows * cols) as usize;
+        let primary_buffer = vec![ScreenCell::default(); buffer_size];
+
+        Self {
+            vt,
+            state,
+            callbacks: None,
+            cbdata: ptr::null_mut(),
+            damage_merge: VTermDamageSize::Cell,
+            damaged: VTermRect::invalid(),
+            pending_scrollrect: VTermRect::invalid(),
+            pending_scroll_downward: 0,
+            pending_scroll_rightward: 0,
+            rows,
+            cols,
+            global_reverse: false,
+            reflow: false,
+            buffers: [Some(primary_buffer), None],
+            buffer_idx: BUFIDX_PRIMARY,
+            sb_buffer: vec![VTermScreenCell::default(); cols as usize],
+            pen: ScreenPen::default(),
+        }
+    }
+
+    /// Get a cell from the current buffer
+    fn get_cell_internal(&self, row: c_int, col: c_int) -> Option<&ScreenCell> {
+        if row < 0 || row >= self.rows || col < 0 || col >= self.cols {
+            return None;
+        }
+        self.buffers[self.buffer_idx]
+            .as_ref()
+            .and_then(|buf| buf.get((row * self.cols + col) as usize))
+    }
+
+    /// Get a mutable cell from the current buffer
+    fn get_cell_internal_mut(&mut self, row: c_int, col: c_int) -> Option<&mut ScreenCell> {
+        if row < 0 || row >= self.rows || col < 0 || col >= self.cols {
+            return None;
+        }
+        let idx = (row * self.cols + col) as usize;
+        self.buffers[self.buffer_idx]
+            .as_mut()
+            .and_then(|buf| buf.get_mut(idx))
+    }
+
+    fn clear_cell(&mut self, row: c_int, col: c_int) {
+        let pen = self.pen;
+        if let Some(cell) = self.get_cell_internal_mut(row, col) {
+            cell.chars[0] = 0;
+            cell.pen = pen;
+        }
+    }
+
+    /// Damage a rectangle
+    fn damage_rect(&mut self, rect: VTermRect) {
+        let emit = match self.damage_merge {
+            VTermDamageSize::Cell => Some(rect),
+            VTermDamageSize::Row => {
+                if rect.end_row > rect.start_row + 1 {
+                    self.flush_damage();
+                    Some(rect)
+                } else if !self.damaged.is_valid() {
+                    self.damaged = rect;
+                    None
+                } else if rect.start_row == self.damaged.start_row {
+                    if self.damaged.start_col > rect.start_col {
+                        self.damaged.start_col = rect.start_col;
+                    }
+                    if self.damaged.end_col < rect.end_col {
+                        self.damaged.end_col = rect.end_col;
+                    }
+                    None
+                } else {
+                    let emit = self.damaged;
+                    self.damaged = rect;
+                    Some(emit)
+                }
+            }
+            VTermDamageSize::Screen | VTermDamageSize::Scroll => {
+                if !self.damaged.is_valid() {
+                    self.damaged = rect;
+                } else {
+                    self.damaged.expand(&rect);
+                }
+                None
+            }
+        };
+
+        if let Some(emit_rect) = emit
+            && let Some(callbacks) = self.callbacks
+        {
+            unsafe {
+                if let Some(damage) = (*callbacks).damage {
+                    damage(emit_rect, self.cbdata);
+                }
+            }
+        }
+    }
+
+    /// Damage the entire screen
+    fn damage_screen(&mut self) {
+        let rect = VTermRect {
+            start_row: 0,
+            end_row: self.rows,
+            start_col: 0,
+            end_col: self.cols,
+        };
+        self.damage_rect(rect);
+    }
+
+    /// Flush pending damage
+    pub fn flush_damage(&mut self) {
+        if self.pending_scrollrect.is_valid() {
+            let rect = self.pending_scrollrect;
+            let downward = self.pending_scroll_downward;
+            let rightward = self.pending_scroll_rightward;
+
+            self.pending_scrollrect = VTermRect::invalid();
+            self.pending_scroll_downward = 0;
+            self.pending_scroll_rightward = 0;
+
+            if downward != 0 || rightward != 0 {
+                self.scroll_rect_internal(rect, downward, rightward);
+            }
+        }
+
+        if self.damaged.is_valid() {
+            let rect = self.damaged;
+            self.damaged = VTermRect::invalid();
+
+            if let Some(callbacks) = self.callbacks {
+                unsafe {
+                    if let Some(damage) = (*callbacks).damage {
+                        damage(rect, self.cbdata);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Internal scroll rect implementation
+    fn scroll_rect_internal(&mut self, rect: VTermRect, downward: c_int, rightward: c_int) {
+        if downward == 0 && rightward == 0 {
+            return;
+        }
+
+        let cols = rect.end_col - rect.start_col;
+
+        if downward > 0 {
+            // Scroll up
+            for row in rect.start_row..(rect.end_row - downward) {
+                for col in rect.start_col..rect.end_col {
+                    if let (Some(src), Some(dst)) = (
+                        self.get_cell_internal(row + downward, col).cloned(),
+                        self.get_cell_internal_mut(row, col),
+                    ) {
+                        *dst = src;
+                    }
+                }
+            }
+            // Clear new lines at bottom
+            for row in (rect.end_row - downward)..rect.end_row {
+                for col in rect.start_col..rect.end_col {
+                    self.clear_cell(row, col);
+                }
+            }
+        } else if downward < 0 {
+            // Scroll down
+            for row in ((rect.start_row - downward)..rect.end_row).rev() {
+                for col in rect.start_col..rect.end_col {
+                    if let (Some(src), Some(dst)) = (
+                        self.get_cell_internal(row + downward, col).cloned(),
+                        self.get_cell_internal_mut(row, col),
+                    ) {
+                        *dst = src;
+                    }
+                }
+            }
+            // Clear new lines at top
+            for row in rect.start_row..(rect.start_row - downward) {
+                for col in rect.start_col..rect.end_col {
+                    self.clear_cell(row, col);
+                }
+            }
+        }
+
+        if rightward > 0 {
+            // Scroll left (shift content left, clear right)
+            for row in rect.start_row..rect.end_row {
+                for col in rect.start_col..(rect.end_col - rightward) {
+                    if let (Some(src), Some(dst)) = (
+                        self.get_cell_internal(row, col + rightward).cloned(),
+                        self.get_cell_internal_mut(row, col),
+                    ) {
+                        *dst = src;
+                    }
+                }
+                // Clear new cells at right
+                for col in (rect.end_col - rightward)..rect.end_col {
+                    self.clear_cell(row, col);
+                }
+            }
+        } else if rightward < 0 {
+            // Scroll right (shift content right, clear left)
+            for row in rect.start_row..rect.end_row {
+                for col in ((rect.start_col - rightward)..rect.end_col).rev() {
+                    if let (Some(src), Some(dst)) = (
+                        self.get_cell_internal(row, col + rightward).cloned(),
+                        self.get_cell_internal_mut(row, col),
+                    ) {
+                        *dst = src;
+                    }
+                }
+                // Clear new cells at left
+                for col in rect.start_col..(rect.start_col - rightward) {
+                    self.clear_cell(row, col);
+                }
+            }
+        }
+    }
+
+    pub fn reset(&mut self, hard: bool) {
+        self.damaged = VTermRect::invalid();
+        self.pending_scrollrect = VTermRect::invalid();
+        self.pending_scroll_downward = 0;
+        self.pending_scroll_rightward = 0;
+
+        if !self.state.is_null() {
+            crate::state::vterm_state_reset(self.state, if hard { 1 } else { 0 });
+        }
+
+        self.flush_damage();
+    }
+
+    /// Enable/disable altscreen buffer allocation (does NOT switch to altscreen)
+    pub fn enable_altscreen(&mut self, enable: bool) {
+        if enable && self.buffers[BUFIDX_ALTSCREEN].is_none() {
+            let buffer_size = (self.rows * self.cols) as usize;
+            self.buffers[BUFIDX_ALTSCREEN] = Some(vec![ScreenCell::default(); buffer_size]);
+        }
+    }
+
+    /// Enable/disable reflow
+    pub fn enable_reflow(&mut self, enable: bool) {
+        self.reflow = enable;
+    }
+
+    /// Set damage merge mode
+    pub fn set_damage_merge(&mut self, size: VTermDamageSize) {
+        self.damage_merge = size;
+    }
+
+    /// Get a cell (public API)
+    pub fn get_cell(&self, pos: VTermPos, cell: &mut VTermScreenCell) -> bool {
+        let internal = match self.get_cell_internal(pos.row, pos.col) {
+            Some(c) => c,
+            None => return false,
+        };
+
+        // Copy chars
+        cell.chars = internal.chars;
+
+        // Calculate width by checking if next cell is a continuation
+        if internal.chars[0] == u32::MAX {
+            cell.width = 0; // Continuation cell
+        } else if pos.col < self.cols - 1 {
+            if let Some(next_cell) = self.get_cell_internal(pos.row, pos.col + 1) {
+                if next_cell.chars[0] == u32::MAX {
+                    cell.width = 2;
+                } else {
+                    cell.width = 1;
+                }
+            } else {
+                cell.width = 1;
+            }
+        } else {
+            cell.width = 1;
+        }
+
+        // Copy attributes
+        cell.attrs = VTermScreenCellAttrs::default();
+        cell.attrs.set_bold(internal.pen.bold);
+        cell.attrs.set_underline(internal.pen.underline);
+        cell.attrs.set_italic(internal.pen.italic);
+        cell.attrs.set_blink(internal.pen.blink);
+        cell.attrs.set_reverse(internal.pen.reverse);
+        cell.attrs.set_conceal(internal.pen.conceal);
+        cell.attrs.set_strike(internal.pen.strike);
+        cell.attrs.set_font(internal.pen.font);
+        cell.attrs.set_small(internal.pen.small);
+        cell.attrs.set_baseline(internal.pen.baseline);
+        cell.attrs.set_dwl(internal.pen.dwl);
+        cell.attrs.set_dhl(internal.pen.dhl);
+
+        // Copy colors
+        cell.fg = internal.pen.fg;
+        cell.bg = internal.pen.bg;
+
+        // Apply global reverse if needed
+        if self.global_reverse {
+            std::mem::swap(&mut cell.fg, &mut cell.bg);
+        }
+
+        true
+    }
+
+    /// Get characters from a rectangle
+    pub fn get_chars(&self, chars: &mut [u32], rect: VTermRect) -> usize {
+        let mut outpos = 0;
+
+        for row in rect.start_row..rect.end_row {
+            for col in rect.start_col..rect.end_col {
+                if let Some(cell) = self.get_cell_internal(row, col) {
+                    if cell.chars[0] == 0 {
+                        if outpos < chars.len() {
+                            chars[outpos] = UNICODE_SPACE;
+                            outpos += 1;
+                        }
+                    } else if cell.chars[0] != u32::MAX {
+                        for &ch in &cell.chars {
+                            if ch == 0 {
+                                break;
+                            }
+                            if outpos < chars.len() {
+                                chars[outpos] = ch;
+                                outpos += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        outpos
+    }
+
+    /// Get text from a rectangle (UTF-8 encoded)
+    pub fn get_text(&self, text: &mut [u8], rect: VTermRect) -> usize {
+        let mut outpos = 0;
+
+        for row in rect.start_row..rect.end_row {
+            for col in rect.start_col..rect.end_col {
+                if let Some(cell) = self.get_cell_internal(row, col) {
+                    if cell.chars[0] == 0 {
+                        if outpos < text.len() {
+                            text[outpos] = b' ';
+                            outpos += 1;
+                        }
+                    } else if cell.chars[0] != u32::MAX {
+                        for &ch in &cell.chars {
+                            if ch == 0 {
+                                break;
+                            }
+                            // Encode as UTF-8
+                            if ch < 0x80 {
+                                if outpos < text.len() {
+                                    text[outpos] = ch as u8;
+                                    outpos += 1;
+                                }
+                            } else if ch < 0x800 {
+                                if outpos + 1 < text.len() {
+                                    text[outpos] = (0xC0 | (ch >> 6)) as u8;
+                                    text[outpos + 1] = (0x80 | (ch & 0x3F)) as u8;
+                                    outpos += 2;
+                                }
+                            } else if ch < 0x10000 {
+                                if outpos + 2 < text.len() {
+                                    text[outpos] = (0xE0 | (ch >> 12)) as u8;
+                                    text[outpos + 1] = (0x80 | ((ch >> 6) & 0x3F)) as u8;
+                                    text[outpos + 2] = (0x80 | (ch & 0x3F)) as u8;
+                                    outpos += 3;
+                                }
+                            } else if outpos + 3 < text.len() {
+                                text[outpos] = (0xF0 | (ch >> 18)) as u8;
+                                text[outpos + 1] = (0x80 | ((ch >> 12) & 0x3F)) as u8;
+                                text[outpos + 2] = (0x80 | ((ch >> 6) & 0x3F)) as u8;
+                                text[outpos + 3] = (0x80 | (ch & 0x3F)) as u8;
+                                outpos += 4;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        outpos
+    }
+
+    pub fn is_eol(&self, pos: VTermPos) -> bool {
+        for col in pos.col..self.cols {
+            if let Some(cell) = self.get_cell_internal(pos.row, col)
+                && cell.chars[0] != 0
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Set callbacks
+    pub fn set_callbacks(&mut self, callbacks: *const VTermScreenCallbacks, user: *mut c_void) {
+        self.callbacks = if callbacks.is_null() {
+            None
+        } else {
+            Some(callbacks)
+        };
+        self.cbdata = user;
+    }
+
+    /// Get callback data
+    pub fn get_cbdata(&self) -> *mut c_void {
+        self.cbdata
+    }
+
+    /// Convert color to RGB
+    pub fn convert_color_to_rgb(&self, color: &mut VTermColor) {
+        if !self.state.is_null() {
+            unsafe {
+                (*self.state).convert_color_to_rgb(color);
+            }
+        }
+    }
+
+    pub fn putglyph(&mut self, info: &crate::state::VTermGlyphInfo, pos: VTermPos) -> bool {
+        let pen = self.pen;
+        let width = info.width;
+        let protected = info.protected_cell != 0;
+        let dwl = info.dwl != 0;
+        let dhl = info.dhl as u8;
+
+        if let Some(cell) = self.get_cell_internal_mut(pos.row, pos.col) {
+            let mut i = 0;
+            while i < VTERM_MAX_CHARS_PER_CELL {
+                let ch = unsafe { *info.chars.add(i) };
+                if ch == 0 {
+                    break;
+                }
+                cell.chars[i] = ch;
+                i += 1;
+            }
+            if i < VTERM_MAX_CHARS_PER_CELL {
+                cell.chars[i] = 0;
+            }
+
+            cell.pen = pen;
+            cell.pen.protected_cell = protected;
+            cell.pen.dwl = dwl;
+            cell.pen.dhl = dhl;
+        } else {
+            return false;
+        }
+
+        for col_offset in 1..width {
+            if let Some(cont_cell) = self.get_cell_internal_mut(pos.row, pos.col + col_offset) {
+                cont_cell.chars[0] = u32::MAX;
+            }
+        }
+
+        let rect = VTermRect {
+            start_row: pos.row,
+            end_row: pos.row + 1,
+            start_col: pos.col,
+            end_col: pos.col + width,
+        };
+        self.damage_rect(rect);
+
+        true
+    }
+
+    /// Handle movecursor callback from state layer
+    pub fn movecursor(&mut self, pos: VTermPos, oldpos: VTermPos, visible: bool) -> bool {
+        if let Some(callbacks) = self.callbacks {
+            unsafe {
+                if let Some(movecursor) = (*callbacks).movecursor {
+                    return movecursor(pos, oldpos, visible as c_int, self.cbdata) != 0;
+                }
+            }
+        }
+        false
+    }
+
+    /// Handle scrollrect callback from state layer
+    pub fn scrollrect(&mut self, rect: VTermRect, downward: c_int, rightward: c_int) -> bool {
+        if self.damage_merge != VTermDamageSize::Scroll {
+            // Perform internal scroll
+            self.scroll_rect_internal(rect, downward, rightward);
+            self.flush_damage();
+
+            // Notify user callback
+            if let Some(callbacks) = self.callbacks {
+                unsafe {
+                    if let Some(moverect) = (*callbacks).moverect {
+                        let dest = VTermRect {
+                            start_row: rect.start_row,
+                            end_row: rect.end_row - downward.abs(),
+                            start_col: rect.start_col,
+                            end_col: rect.end_col - rightward.abs(),
+                        };
+                        let src = VTermRect {
+                            start_row: rect.start_row + downward.max(0),
+                            end_row: rect.end_row - (-downward).max(0),
+                            start_col: rect.start_col + rightward.max(0),
+                            end_col: rect.end_col - (-rightward).max(0),
+                        };
+                        moverect(dest, src, self.cbdata);
+                    }
+                }
+            }
+
+            // Damage the erased area
+            if downward > 0 {
+                let erase_rect = VTermRect {
+                    start_row: rect.end_row - downward,
+                    end_row: rect.end_row,
+                    start_col: rect.start_col,
+                    end_col: rect.end_col,
+                };
+                self.damage_rect(erase_rect);
+            } else if downward < 0 {
+                let erase_rect = VTermRect {
+                    start_row: rect.start_row,
+                    end_row: rect.start_row - downward,
+                    start_col: rect.start_col,
+                    end_col: rect.end_col,
+                };
+                self.damage_rect(erase_rect);
+            }
+
+            return true;
+        }
+
+        // SCROLL damage mode - defer the scroll
+        if self.pending_scrollrect.is_valid() && !self.pending_scrollrect.equals(&rect) {
+            self.flush_damage();
+        }
+
+        if !self.pending_scrollrect.is_valid() {
+            self.pending_scrollrect = rect;
+            self.pending_scroll_downward = downward;
+            self.pending_scroll_rightward = rightward;
+        } else if self.pending_scrollrect.equals(&rect) {
+            self.pending_scroll_downward += downward;
+            self.pending_scroll_rightward += rightward;
+        }
+
+        // Perform internal scroll
+        self.scroll_rect_internal(rect, downward, rightward);
+
+        true
+    }
+
+    pub fn erase(&mut self, rect: VTermRect, selective: bool) -> bool {
+        let erase_pen = ScreenPen {
+            fg: self.pen.fg,
+            bg: self.pen.bg,
+            ..Default::default()
+        };
+
+        for row in rect.start_row..rect.end_row.min(self.rows) {
+            for col in rect.start_col..rect.end_col.min(self.cols) {
+                if let Some(cell) = self.get_cell_internal_mut(row, col) {
+                    if selective && cell.pen.protected_cell {
+                        continue;
+                    }
+                    cell.chars[0] = 0;
+                    cell.pen = erase_pen;
+                }
+            }
+        }
+        self.damage_rect(rect);
+        true
+    }
+
+    pub fn setpenattr(
+        &mut self,
+        attr: crate::pen::VTermAttr,
+        val: &crate::state::VTermValue,
+    ) -> bool {
+        unsafe {
+            match attr {
+                crate::pen::VTermAttr::Bold => self.pen.bold = val.boolean != 0,
+                crate::pen::VTermAttr::Underline => self.pen.underline = val.number as u8,
+                crate::pen::VTermAttr::Italic => self.pen.italic = val.boolean != 0,
+                crate::pen::VTermAttr::Blink => self.pen.blink = val.boolean != 0,
+                crate::pen::VTermAttr::Reverse => self.pen.reverse = val.boolean != 0,
+                crate::pen::VTermAttr::Conceal => self.pen.conceal = val.boolean != 0,
+                crate::pen::VTermAttr::Strike => self.pen.strike = val.boolean != 0,
+                crate::pen::VTermAttr::Font => self.pen.font = val.number as u8,
+                crate::pen::VTermAttr::Foreground => self.pen.fg = val.color,
+                crate::pen::VTermAttr::Background => self.pen.bg = val.color,
+                crate::pen::VTermAttr::Small => self.pen.small = val.boolean != 0,
+                crate::pen::VTermAttr::Baseline => self.pen.baseline = val.number as u8,
+            }
+        }
+        true
+    }
+
+    /// Handle settermprop callback from state layer
+    pub fn settermprop(&mut self, prop: VTermProp, val: &crate::state::VTermValue) -> bool {
+        unsafe {
+            match prop {
+                VTermProp::AltScreen => {
+                    let enable = val.boolean != 0;
+                    if enable && self.buffers[BUFIDX_ALTSCREEN].is_none() {
+                        return false;
+                    }
+                    self.buffer_idx = if enable {
+                        BUFIDX_ALTSCREEN
+                    } else {
+                        BUFIDX_PRIMARY
+                    };
+                    if !enable {
+                        self.damage_screen();
+                    }
+                }
+                VTermProp::Reverse => {
+                    self.global_reverse = val.boolean != 0;
+                    self.damage_screen();
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(callbacks) = self.callbacks {
+            unsafe {
+                if let Some(settermprop) = (*callbacks).settermprop {
+                    return settermprop(prop, val as *const _ as *mut _, self.cbdata) != 0;
+                }
+            }
+        }
+        true
+    }
+
+    /// Handle bell callback from state layer
+    pub fn bell(&mut self) -> bool {
+        if let Some(callbacks) = self.callbacks {
+            unsafe {
+                if let Some(bell) = (*callbacks).bell {
+                    return bell(self.cbdata) != 0;
+                }
+            }
+        }
+        false
+    }
+
+    /// Handle resize callback from state layer
+    pub fn resize_internal(&mut self, new_rows: c_int, new_cols: c_int) -> bool {
+        let old_rows = self.rows;
+        let old_cols = self.cols;
+
+        if new_rows == old_rows && new_cols == old_cols {
+            return true;
+        }
+
+        // Resize primary buffer
+        let new_size = (new_rows * new_cols) as usize;
+        let mut new_buffer = vec![ScreenCell::default(); new_size];
+
+        // Copy existing content
+        if let Some(ref old_buffer) = self.buffers[BUFIDX_PRIMARY] {
+            let copy_rows = old_rows.min(new_rows);
+            let copy_cols = old_cols.min(new_cols);
+            for row in 0..copy_rows {
+                for col in 0..copy_cols {
+                    let old_idx = (row * old_cols + col) as usize;
+                    let new_idx = (row * new_cols + col) as usize;
+                    if old_idx < old_buffer.len() && new_idx < new_buffer.len() {
+                        new_buffer[new_idx] = old_buffer[old_idx].clone();
+                    }
+                }
+            }
+        }
+        self.buffers[BUFIDX_PRIMARY] = Some(new_buffer);
+
+        // Resize altscreen if it exists
+        if self.buffers[BUFIDX_ALTSCREEN].is_some() {
+            let mut new_alt = vec![ScreenCell::default(); new_size];
+            if let Some(ref old_alt) = self.buffers[BUFIDX_ALTSCREEN] {
+                let copy_rows = old_rows.min(new_rows);
+                let copy_cols = old_cols.min(new_cols);
+                for row in 0..copy_rows {
+                    for col in 0..copy_cols {
+                        let old_idx = (row * old_cols + col) as usize;
+                        let new_idx = (row * new_cols + col) as usize;
+                        if old_idx < old_alt.len() && new_idx < new_alt.len() {
+                            new_alt[new_idx] = old_alt[old_idx].clone();
+                        }
+                    }
+                }
+            }
+            self.buffers[BUFIDX_ALTSCREEN] = Some(new_alt);
+        }
+
+        self.rows = new_rows;
+        self.cols = new_cols;
+        self.sb_buffer = vec![VTermScreenCell::default(); new_cols as usize];
+
+        if let Some(callbacks) = self.callbacks {
+            unsafe {
+                if let Some(resize) = (*callbacks).resize {
+                    resize(new_rows, new_cols, self.cbdata);
+                }
+            }
+        }
+
+        true
+    }
+}
+
+// ============================================================================
+// State Callbacks for Screen Layer
+// ============================================================================
+
+unsafe extern "C" fn screen_putglyph(
+    info: *mut crate::state::VTermGlyphInfo,
+    pos: VTermPos,
+    user: *mut c_void,
+) -> c_int {
+    unsafe {
+        let screen = &mut *(user as *mut VTermScreen);
+        screen.putglyph(&*info, pos) as c_int
+    }
+}
+
+unsafe extern "C" fn screen_movecursor(
+    pos: VTermPos,
+    oldpos: VTermPos,
+    visible: c_int,
+    user: *mut c_void,
+) -> c_int {
+    unsafe {
+        let screen = &mut *(user as *mut VTermScreen);
+        screen.movecursor(pos, oldpos, visible != 0) as c_int
+    }
+}
+
+unsafe extern "C" fn screen_scrollrect(
+    rect: VTermRect,
+    downward: c_int,
+    rightward: c_int,
+    user: *mut c_void,
+) -> c_int {
+    unsafe {
+        let screen = &mut *(user as *mut VTermScreen);
+        screen.scrollrect(rect, downward, rightward) as c_int
+    }
+}
+
+unsafe extern "C" fn screen_erase(rect: VTermRect, selective: c_int, user: *mut c_void) -> c_int {
+    unsafe {
+        let screen = &mut *(user as *mut VTermScreen);
+        screen.erase(rect, selective != 0) as c_int
+    }
+}
+
+unsafe extern "C" fn screen_setpenattr(
+    attr: crate::pen::VTermAttr,
+    val: *mut crate::state::VTermValue,
+    user: *mut c_void,
+) -> c_int {
+    unsafe {
+        let screen = &mut *(user as *mut VTermScreen);
+        screen.setpenattr(attr, &*val) as c_int
+    }
+}
+
+unsafe extern "C" fn screen_settermprop(
+    prop: VTermProp,
+    val: *mut crate::state::VTermValue,
+    user: *mut c_void,
+) -> c_int {
+    unsafe {
+        let screen = &mut *(user as *mut VTermScreen);
+        screen.settermprop(prop, &*val) as c_int
+    }
+}
+
+unsafe extern "C" fn screen_bell(user: *mut c_void) -> c_int {
+    unsafe {
+        let screen = &mut *(user as *mut VTermScreen);
+        screen.bell() as c_int
+    }
+}
+
+unsafe extern "C" fn screen_resize(
+    rows: c_int,
+    cols: c_int,
+    _fields: *mut crate::state::VTermStateFields,
+    user: *mut c_void,
+) -> c_int {
+    unsafe {
+        let screen = &mut *(user as *mut VTermScreen);
+        screen.resize_internal(rows, cols) as c_int
+    }
+}
+
+/// State callbacks that the screen registers with the state layer
+static SCREEN_STATE_CALLBACKS: crate::state::VTermStateCallbacks =
+    crate::state::VTermStateCallbacks {
+        putglyph: Some(screen_putglyph),
+        movecursor: Some(screen_movecursor),
+        scrollrect: Some(screen_scrollrect),
+        moverect: None,
+        erase: Some(screen_erase),
+        initpen: None,
+        setpenattr: Some(screen_setpenattr),
+        settermprop: Some(screen_settermprop),
+        bell: Some(screen_bell),
+        resize: Some(screen_resize),
+        setlineinfo: None,
+        sb_clear: None,
+    };
+
+// ============================================================================
+// FFI Functions
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_obtain_screen(vt: *mut VTerm) -> *mut VTermScreen {
+    if vt.is_null() {
+        return ptr::null_mut();
+    }
+
+    unsafe {
+        let vt_ref = &mut *vt;
+
+        if let Some(ref mut screen) = vt_ref.screen {
+            return screen.as_mut() as *mut VTermScreen;
+        }
+
+        let state = crate::state::vterm_obtain_state(vt);
+        if state.is_null() {
+            return ptr::null_mut();
+        }
+
+        let screen = Box::new(VTermScreen::new(vt, state, vt_ref.rows, vt_ref.cols));
+        vt_ref.screen = Some(screen);
+
+        if let Some(ref mut screen) = vt_ref.screen {
+            let screen_ptr = screen.as_mut() as *mut VTermScreen;
+
+            crate::state::vterm_state_set_callbacks(
+                state,
+                &SCREEN_STATE_CALLBACKS as *const _,
+                screen_ptr as *mut c_void,
+            );
+
+            screen_ptr
+        } else {
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Reset the screen
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_reset(screen: *mut VTermScreen, hard: c_int) {
+    if screen.is_null() {
+        return;
+    }
+    unsafe {
+        (*screen).reset(hard != 0);
+    }
+}
+
+/// Set screen callbacks
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_set_callbacks(
+    screen: *mut VTermScreen,
+    callbacks: *const VTermScreenCallbacks,
+    user: *mut c_void,
+) {
+    if screen.is_null() {
+        return;
+    }
+    unsafe {
+        (*screen).set_callbacks(callbacks, user);
+    }
+}
+
+/// Get callback data
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_get_cbdata(screen: *mut VTermScreen) -> *mut c_void {
+    if screen.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe { (*screen).get_cbdata() }
+}
+
+/// Set unrecognized fallbacks
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_set_unrecognised_fallbacks(
+    screen: *mut VTermScreen,
+    fallbacks: *const VTermStateFallbacks,
+    user: *mut c_void,
+) {
+    if screen.is_null() {
+        return;
+    }
+    unsafe {
+        if !(*screen).state.is_null() {
+            crate::state::vterm_state_set_unrecognised_fallbacks((*screen).state, fallbacks, user);
+        }
+    }
+}
+
+/// Get unrecognized fallback data
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_get_unrecognised_fbdata(screen: *mut VTermScreen) -> *mut c_void {
+    if screen.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe {
+        if !(*screen).state.is_null() {
+            crate::state::vterm_state_get_unrecognised_fbdata((*screen).state)
+        } else {
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Enable altscreen
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_enable_altscreen(screen: *mut VTermScreen, altscreen: c_int) {
+    if screen.is_null() {
+        return;
+    }
+    unsafe {
+        (*screen).enable_altscreen(altscreen != 0);
+    }
+}
+
+/// Enable reflow
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_enable_reflow(screen: *mut VTermScreen, reflow: bool) {
+    if screen.is_null() {
+        return;
+    }
+    unsafe {
+        (*screen).enable_reflow(reflow);
+    }
+}
+
+/// Flush damage
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_flush_damage(screen: *mut VTermScreen) {
+    if screen.is_null() {
+        return;
+    }
+    unsafe {
+        (*screen).flush_damage();
+    }
+}
+
+/// Set damage merge mode
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_set_damage_merge(screen: *mut VTermScreen, size: VTermDamageSize) {
+    if screen.is_null() {
+        return;
+    }
+    unsafe {
+        (*screen).set_damage_merge(size);
+    }
+}
+
+/// Get cell
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_get_cell(
+    screen: *const VTermScreen,
+    pos: VTermPos,
+    cell: *mut VTermScreenCell,
+) -> c_int {
+    if screen.is_null() || cell.is_null() {
+        return 0;
+    }
+    unsafe { (*screen).get_cell(pos, &mut *cell) as c_int }
+}
+
+/// Get characters from rectangle
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_get_chars(
+    screen: *const VTermScreen,
+    chars: *mut u32,
+    len: usize,
+    rect: VTermRect,
+) -> usize {
+    if screen.is_null() || chars.is_null() || len == 0 {
+        return 0;
+    }
+    unsafe {
+        let slice = std::slice::from_raw_parts_mut(chars, len);
+        (*screen).get_chars(slice, rect)
+    }
+}
+
+/// Get text from rectangle
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_get_text(
+    screen: *const VTermScreen,
+    str_: *mut c_char,
+    len: usize,
+    rect: VTermRect,
+) -> usize {
+    if screen.is_null() || str_.is_null() || len == 0 {
+        return 0;
+    }
+    unsafe {
+        let slice = std::slice::from_raw_parts_mut(str_ as *mut u8, len);
+        (*screen).get_text(slice, rect)
+    }
+}
+
+/// Check if position is at end of line
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_is_eol(screen: *const VTermScreen, pos: VTermPos) -> c_int {
+    if screen.is_null() {
+        return 0;
+    }
+    unsafe { (*screen).is_eol(pos) as c_int }
+}
+
+/// Convert color to RGB
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_convert_color_to_rgb(
+    screen: *const VTermScreen,
+    col: *mut VTermColor,
+) {
+    if screen.is_null() || col.is_null() {
+        return;
+    }
+    unsafe {
+        (*screen).convert_color_to_rgb(&mut *col);
+    }
+}
+
+/// Set default colors
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_set_default_colors(
+    screen: *mut VTermScreen,
+    default_fg: *const VTermColor,
+    default_bg: *const VTermColor,
+) {
+    if screen.is_null() {
+        return;
+    }
+    unsafe {
+        let screen_ref = &mut *screen;
+
+        // Update state default colors
+        if !screen_ref.state.is_null() {
+            crate::state::vterm_state_set_default_colors(screen_ref.state, default_fg, default_bg);
+        }
+
+        // Update pen
+        if !default_fg.is_null() {
+            screen_ref.pen.fg = *default_fg;
+        }
+        if !default_bg.is_null() {
+            screen_ref.pen.bg = *default_bg;
+        }
+    }
+}
+
+/// Get attrs extent (stub)
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_screen_get_attrs_extent(
+    _screen: *const VTermScreen,
+    _extent: *mut VTermRect,
+    _pos: VTermPos,
+    _attrs: VTermAttrMask,
+) -> c_int {
+    // TODO: Implement attrs extent calculation
+    0
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_screen_cell_attrs() {
+        let mut attrs = VTermScreenCellAttrs::default();
+
+        attrs.set_bold(true);
+        assert!(attrs.bold());
+
+        attrs.set_underline(2);
+        assert_eq!(attrs.underline(), 2);
+
+        attrs.set_italic(true);
+        assert!(attrs.italic());
+
+        attrs.set_font(5);
+        assert_eq!(attrs.font(), 5);
+    }
+
+    #[test]
+    fn test_vterm_rect_invalid() {
+        let rect = VTermRect::invalid();
+        assert!(!rect.is_valid());
+
+        let valid = VTermRect {
+            start_row: 0,
+            end_row: 10,
+            start_col: 0,
+            end_col: 80,
+        };
+        assert!(valid.is_valid());
+    }
+
+    #[test]
+    fn test_vterm_rect_expand() {
+        let mut rect = VTermRect {
+            start_row: 5,
+            end_row: 10,
+            start_col: 10,
+            end_col: 20,
+        };
+
+        let other = VTermRect {
+            start_row: 3,
+            end_row: 15,
+            start_col: 5,
+            end_col: 25,
+        };
+
+        rect.expand(&other);
+
+        assert_eq!(rect.start_row, 3);
+        assert_eq!(rect.end_row, 15);
+        assert_eq!(rect.start_col, 5);
+        assert_eq!(rect.end_col, 25);
+    }
+
+    #[test]
+    fn test_screen_new() {
+        let screen = VTermScreen::new(ptr::null_mut(), ptr::null_mut(), 24, 80);
+        assert_eq!(screen.rows, 24);
+        assert_eq!(screen.cols, 80);
+        assert!(screen.buffers[BUFIDX_PRIMARY].is_some());
+        assert!(screen.buffers[BUFIDX_ALTSCREEN].is_none());
+    }
+
+    #[test]
+    fn test_screen_enable_altscreen() {
+        let mut screen = VTermScreen::new(ptr::null_mut(), ptr::null_mut(), 24, 80);
+
+        // enable_altscreen only allocates the buffer, doesn't switch to it
+        screen.enable_altscreen(true);
+        assert!(screen.buffers[BUFIDX_ALTSCREEN].is_some());
+        assert_eq!(screen.buffer_idx, BUFIDX_PRIMARY); // Still on primary
+
+        // Switching happens via settermprop(AltScreen, true)
+    }
+
+    #[test]
+    fn test_screen_damage_merge() {
+        let mut screen = VTermScreen::new(ptr::null_mut(), ptr::null_mut(), 24, 80);
+
+        screen.set_damage_merge(VTermDamageSize::Row);
+        assert_eq!(screen.damage_merge, VTermDamageSize::Row);
+
+        screen.set_damage_merge(VTermDamageSize::Screen);
+        assert_eq!(screen.damage_merge, VTermDamageSize::Screen);
+    }
+
+    #[test]
+    fn test_ffi_null_safety() {
+        unsafe {
+            assert!(vterm_obtain_screen(ptr::null_mut()).is_null());
+            vterm_screen_reset(ptr::null_mut(), 1);
+            vterm_screen_set_callbacks(ptr::null_mut(), ptr::null(), ptr::null_mut());
+            assert!(vterm_screen_get_cbdata(ptr::null_mut()).is_null());
+            vterm_screen_enable_altscreen(ptr::null_mut(), 1);
+            vterm_screen_enable_reflow(ptr::null_mut(), true);
+            vterm_screen_flush_damage(ptr::null_mut());
+            assert_eq!(
+                vterm_screen_get_cell(ptr::null(), VTermPos::default(), ptr::null_mut()),
+                0
+            );
+            assert_eq!(
+                vterm_screen_get_chars(ptr::null(), ptr::null_mut(), 0, VTermRect::default()),
+                0
+            );
+            assert_eq!(
+                vterm_screen_get_text(ptr::null(), ptr::null_mut(), 0, VTermRect::default()),
+                0
+            );
+            assert_eq!(vterm_screen_is_eol(ptr::null(), VTermPos::default()), 0);
+        }
+    }
+}

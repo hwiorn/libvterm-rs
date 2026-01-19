@@ -1,0 +1,1473 @@
+//! Terminal state layer
+//!
+//! This module implements the VTermState layer which tracks:
+//! - Cursor position and movement
+//! - Scroll regions
+//! - Terminal modes (autowrap, origin, insert, etc.)
+//! - Pen attributes (colors, bold, italic, etc.)
+//! - Tab stops
+//! - Character encoding state
+
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
+pub mod handlers;
+pub mod parser_bridge;
+
+use std::os::raw::{c_char, c_int, c_void};
+use std::ptr;
+
+use crate::color::{
+    VTERM_COLOR_DEFAULT_BG, VTERM_COLOR_DEFAULT_FG, VTERM_COLOR_DEFAULT_MASK, VTermColor,
+};
+use crate::encoding::{VTermEncoding, VTermEncodingType, vterm_lookup_encoding};
+use crate::pen::{VTermAttr, VTermPen, VTermValueType, lookup_default_color_ansi};
+use crate::types::{VTermPos, VTermRect, VTermStringFragment};
+use crate::vterm::VTerm;
+
+/// Encoding instance with state data
+#[derive(Clone)]
+pub struct VTermEncodingInstance {
+    pub enc: *mut VTermEncoding,
+    pub data: [u8; 16],
+}
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+/// Buffer index for primary screen
+pub const BUFIDX_PRIMARY: usize = 0;
+/// Buffer index for alternate screen
+pub const BUFIDX_ALTSCREEN: usize = 1;
+
+/// Mouse tracking flags
+pub const MOUSE_WANT_CLICK: c_int = 0x01;
+pub const MOUSE_WANT_DRAG: c_int = 0x02;
+pub const MOUSE_WANT_MOVE: c_int = 0x04;
+
+// ============================================================================
+// Terminal Properties
+// ============================================================================
+
+/// Terminal property types
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VTermProp {
+    CursorVisible = 1,
+    CursorBlink = 2,
+    AltScreen = 3,
+    Title = 4,
+    IconName = 5,
+    Reverse = 6,
+    CursorShape = 7,
+    Mouse = 8,
+    FocusReport = 9,
+}
+
+/// Number of properties
+pub const VTERM_N_PROPS: c_int = 10;
+
+/// Cursor shapes
+pub const VTERM_PROP_CURSORSHAPE_BLOCK: c_int = 1;
+pub const VTERM_PROP_CURSORSHAPE_UNDERLINE: c_int = 2;
+pub const VTERM_PROP_CURSORSHAPE_BAR_LEFT: c_int = 3;
+
+/// Mouse modes
+pub const VTERM_PROP_MOUSE_NONE: c_int = 0;
+pub const VTERM_PROP_MOUSE_CLICK: c_int = 1;
+pub const VTERM_PROP_MOUSE_DRAG: c_int = 2;
+pub const VTERM_PROP_MOUSE_MOVE: c_int = 3;
+
+// ============================================================================
+// Selection
+// ============================================================================
+
+/// Selection mask flags
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VTermSelectionMask {
+    Clipboard = 1 << 0,
+    Primary = 1 << 1,
+    Secondary = 1 << 2,
+    Select = 1 << 3,
+    Cut0 = 1 << 4,
+}
+
+// ============================================================================
+// Value Union (for FFI)
+// ============================================================================
+
+/// Union type for passing values across FFI boundary
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union VTermValue {
+    pub boolean: c_int,
+    pub number: c_int,
+    pub string: VTermStringFragment,
+    pub color: VTermColor,
+}
+
+impl Default for VTermValue {
+    fn default() -> Self {
+        VTermValue { boolean: 0 }
+    }
+}
+
+// ============================================================================
+// Glyph and Line Info
+// ============================================================================
+
+/// Information about a glyph being output
+#[repr(C)]
+#[derive(Debug, Clone)]
+pub struct VTermGlyphInfo {
+    pub chars: *const u32,
+    pub width: c_int,
+    pub protected_cell: c_int,
+    pub dwl: c_int,
+    pub dhl: c_int,
+}
+
+impl Default for VTermGlyphInfo {
+    fn default() -> Self {
+        Self {
+            chars: ptr::null(),
+            width: 0,
+            protected_cell: 0,
+            dwl: 0,
+            dhl: 0,
+        }
+    }
+}
+
+/// Information about a line
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VTermLineInfo {
+    pub doublewidth: u8,
+    pub doubleheight: u8,
+    pub continuation: u8,
+}
+
+/// State fields that can be modified during resize callback
+#[repr(C)]
+#[derive(Debug, Clone)]
+pub struct VTermStateFields {
+    pub pos: VTermPos,
+    pub lineinfos: [*mut VTermLineInfo; 2],
+}
+
+impl Default for VTermStateFields {
+    fn default() -> Self {
+        Self {
+            pos: VTermPos::default(),
+            lineinfos: [ptr::null_mut(), ptr::null_mut()],
+        }
+    }
+}
+
+// ============================================================================
+// Callbacks
+// ============================================================================
+
+/// State layer callbacks
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VTermStateCallbacks {
+    pub putglyph: Option<unsafe extern "C" fn(*mut VTermGlyphInfo, VTermPos, *mut c_void) -> c_int>,
+    pub movecursor: Option<unsafe extern "C" fn(VTermPos, VTermPos, c_int, *mut c_void) -> c_int>,
+    pub scrollrect: Option<unsafe extern "C" fn(VTermRect, c_int, c_int, *mut c_void) -> c_int>,
+    pub moverect: Option<unsafe extern "C" fn(VTermRect, VTermRect, *mut c_void) -> c_int>,
+    pub erase: Option<unsafe extern "C" fn(VTermRect, c_int, *mut c_void) -> c_int>,
+    pub initpen: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub setpenattr: Option<unsafe extern "C" fn(VTermAttr, *mut VTermValue, *mut c_void) -> c_int>,
+    pub settermprop: Option<unsafe extern "C" fn(VTermProp, *mut VTermValue, *mut c_void) -> c_int>,
+    pub bell: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    pub resize:
+        Option<unsafe extern "C" fn(c_int, c_int, *mut VTermStateFields, *mut c_void) -> c_int>,
+    pub setlineinfo: Option<
+        unsafe extern "C" fn(
+            c_int,
+            *const VTermLineInfo,
+            *const VTermLineInfo,
+            *mut c_void,
+        ) -> c_int,
+    >,
+    pub sb_clear: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+}
+
+/// Fallback callbacks for unrecognized sequences
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VTermStateFallbacks {
+    pub control: Option<unsafe extern "C" fn(u8, *mut c_void) -> c_int>,
+    pub csi: Option<
+        unsafe extern "C" fn(
+            *const c_char,
+            *const i64,
+            c_int,
+            *const c_char,
+            c_char,
+            *mut c_void,
+        ) -> c_int,
+    >,
+    pub osc: Option<unsafe extern "C" fn(c_int, VTermStringFragment, *mut c_void) -> c_int>,
+    pub dcs: Option<
+        unsafe extern "C" fn(*const c_char, usize, VTermStringFragment, *mut c_void) -> c_int,
+    >,
+    pub apc: Option<unsafe extern "C" fn(VTermStringFragment, *mut c_void) -> c_int>,
+    pub pm: Option<unsafe extern "C" fn(VTermStringFragment, *mut c_void) -> c_int>,
+    pub sos: Option<unsafe extern "C" fn(VTermStringFragment, *mut c_void) -> c_int>,
+}
+
+/// Selection callbacks
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VTermSelectionCallbacks {
+    pub set:
+        Option<unsafe extern "C" fn(VTermSelectionMask, VTermStringFragment, *mut c_void) -> c_int>,
+    pub query: Option<unsafe extern "C" fn(VTermSelectionMask, *mut c_void) -> c_int>,
+}
+
+// ============================================================================
+// Mouse Protocol
+// ============================================================================
+
+/// Mouse encoding protocol
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseProtocol {
+    #[default]
+    X10 = 0,
+    Utf8 = 1,
+    Sgr = 2,
+    Rxvt = 3,
+}
+
+// ============================================================================
+// Selection State
+// ============================================================================
+
+/// Internal selection state
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectionState {
+    #[default]
+    Initial,
+    Selected,
+    Query,
+    SetInitial,
+    Set,
+    Invalid,
+}
+
+// ============================================================================
+// Terminal Mode Flags
+// ============================================================================
+
+/// Terminal mode flags
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VTermModeFlags {
+    pub keypad: bool,
+    pub cursor: bool,
+    pub autowrap: bool,
+    pub insert: bool,
+    pub newline: bool,
+    pub cursor_visible: bool,
+    pub cursor_blink: bool,
+    pub cursor_shape: u8,
+    pub alt_screen: bool,
+    pub origin: bool,
+    pub screen: bool,
+    pub leftrightmargin: bool,
+    pub bracketpaste: bool,
+    pub report_focus: bool,
+}
+
+// ============================================================================
+// Saved Cursor State
+// ============================================================================
+
+/// Saved cursor state (for DECSC/DECRC)
+#[derive(Debug, Clone, Default)]
+pub struct SavedState {
+    pub pos: VTermPos,
+    pub pen: VTermPen,
+    pub cursor_visible: bool,
+    pub cursor_blink: bool,
+    pub cursor_shape: u8,
+}
+
+// ============================================================================
+// Temporary State
+// ============================================================================
+
+/// Temporary state for parsing
+#[derive(Debug, Clone, Default)]
+pub struct TempState {
+    pub decrqss: [u8; 4],
+    pub selection_mask: u16,
+    pub selection_state: SelectionState,
+    pub recv_partial: u32,
+    pub send_partial: u32,
+}
+
+// ============================================================================
+// Selection Info
+// ============================================================================
+
+/// Selection handling info
+#[derive(Debug, Clone)]
+pub struct SelectionInfo {
+    pub callbacks: Option<*const VTermSelectionCallbacks>,
+    pub user: *mut c_void,
+    pub buffer: *mut c_char,
+    pub buflen: usize,
+}
+
+impl Default for SelectionInfo {
+    fn default() -> Self {
+        Self {
+            callbacks: None,
+            user: ptr::null_mut(),
+            buffer: ptr::null_mut(),
+            buflen: 0,
+        }
+    }
+}
+
+// ============================================================================
+// VTermState
+// ============================================================================
+
+/// Terminal state
+pub struct VTermState {
+    /// Back-reference to parent VTerm
+    pub(crate) vt: *mut VTerm,
+
+    /// State callbacks
+    pub(crate) callbacks: Option<*const VTermStateCallbacks>,
+    pub(crate) cbdata: *mut c_void,
+
+    /// Fallback callbacks for unrecognized sequences
+    pub(crate) fallbacks: Option<*const VTermStateFallbacks>,
+    pub(crate) fbdata: *mut c_void,
+
+    /// Terminal dimensions
+    pub(crate) rows: c_int,
+    pub(crate) cols: c_int,
+
+    /// Current cursor position
+    pub(crate) pos: VTermPos,
+
+    /// True if we're on the "phantom" column to defer wraparound
+    pub(crate) at_phantom: bool,
+
+    /// Scroll region
+    pub(crate) scrollregion_top: c_int,
+    pub(crate) scrollregion_bottom: c_int, // -1 means unbounded
+    pub(crate) scrollregion_left: c_int,
+    pub(crate) scrollregion_right: c_int, // -1 means unbounded
+
+    /// Tab stops (bitvector)
+    pub(crate) tabstops: Vec<u8>,
+
+    /// Line info for primary and altscreen
+    pub(crate) lineinfos: [Option<Vec<VTermLineInfo>>; 2],
+    /// Current lineinfo (points to primary or altscreen)
+    pub(crate) lineinfo_idx: usize,
+
+    /// Mouse state
+    pub(crate) mouse_col: c_int,
+    pub(crate) mouse_row: c_int,
+    pub(crate) mouse_buttons: c_int,
+    pub(crate) mouse_flags: c_int,
+    pub(crate) mouse_protocol: MouseProtocol,
+
+    /// Last glyph output for Unicode recombining
+    pub(crate) combine_chars: Vec<u32>,
+    pub(crate) combine_width: c_int,
+    pub(crate) combine_pos: VTermPos,
+
+    /// Terminal mode flags
+    pub(crate) mode: VTermModeFlags,
+
+    /// Character encoding state
+    pub(crate) encoding: [VTermEncodingInstance; 4],
+    pub(crate) encoding_utf8: VTermEncodingInstance,
+    pub(crate) gl_set: c_int,
+    pub(crate) gr_set: c_int,
+    pub(crate) gsingle_set: c_int,
+
+    /// Pen state
+    pub(crate) pen: VTermPen,
+
+    /// Default colors
+    pub(crate) default_fg: VTermColor,
+    pub(crate) default_bg: VTermColor,
+
+    /// 16-color palette
+    pub(crate) colors: [VTermColor; 16],
+
+    /// Bold-is-highbright mode
+    pub(crate) bold_is_highbright: bool,
+
+    /// Protected cell flag
+    pub(crate) protected_cell: bool,
+
+    /// Saved state (DECSC/DECRC)
+    pub(crate) saved: SavedState,
+
+    /// Temporary parsing state
+    pub(crate) tmp: TempState,
+
+    /// Selection handling
+    pub(crate) selection: SelectionInfo,
+}
+
+impl VTermState {
+    /// Create a new VTermState
+    pub fn new(vt: *mut VTerm, rows: c_int, cols: c_int) -> Self {
+        // Initialize default colors
+        let mut default_fg = VTermColor::rgb(240, 240, 240);
+        let mut default_bg = VTermColor::rgb(0, 0, 0);
+        unsafe {
+            default_fg.type_ =
+                (default_fg.type_ & !VTERM_COLOR_DEFAULT_MASK) | VTERM_COLOR_DEFAULT_FG;
+            default_bg.type_ =
+                (default_bg.type_ & !VTERM_COLOR_DEFAULT_MASK) | VTERM_COLOR_DEFAULT_BG;
+        }
+
+        // Initialize 16-color palette
+        let mut colors = [VTermColor::default(); 16];
+        for (i, color) in colors.iter_mut().enumerate() {
+            if let Some(c) = lookup_default_color_ansi(i) {
+                *color = c;
+            }
+        }
+
+        // Initialize tab stops (every 8 columns)
+        let tabstops_len = ((cols + 7) / 8) as usize;
+        let mut tabstops = vec![0u8; tabstops_len];
+        for i in (0..cols).step_by(8) {
+            let byte_idx = (i / 8) as usize;
+            let bit_idx = (i % 8) as usize;
+            if byte_idx < tabstops.len() {
+                tabstops[byte_idx] |= 1 << bit_idx;
+            }
+        }
+
+        // Initialize line info
+        let lineinfo_primary = vec![VTermLineInfo::default(); rows as usize];
+        let lineinfo_alt = vec![VTermLineInfo::default(); rows as usize];
+
+        // Initialize encoding instances
+        let utf8_enc = vterm_lookup_encoding(VTermEncodingType::Utf8, b'u' as i8);
+        let encoding_utf8 = VTermEncodingInstance {
+            enc: utf8_enc,
+            data: [0; 16],
+        };
+
+        // Initialize GL/GR sets to US-ASCII (Single94 with 'B' designation)
+        let usascii_enc = vterm_lookup_encoding(VTermEncodingType::Single94, b'B' as i8);
+        let encoding = [
+            VTermEncodingInstance {
+                enc: usascii_enc,
+                data: [0; 16],
+            },
+            VTermEncodingInstance {
+                enc: usascii_enc,
+                data: [0; 16],
+            },
+            VTermEncodingInstance {
+                enc: usascii_enc,
+                data: [0; 16],
+            },
+            VTermEncodingInstance {
+                enc: usascii_enc,
+                data: [0; 16],
+            },
+        ];
+
+        Self {
+            vt,
+            callbacks: None,
+            cbdata: ptr::null_mut(),
+            fallbacks: None,
+            fbdata: ptr::null_mut(),
+            rows,
+            cols,
+            pos: VTermPos::default(),
+            at_phantom: false,
+            scrollregion_top: 0,
+            scrollregion_bottom: -1,
+            scrollregion_left: 0,
+            scrollregion_right: -1,
+            tabstops,
+            lineinfos: [Some(lineinfo_primary), Some(lineinfo_alt)],
+            lineinfo_idx: BUFIDX_PRIMARY,
+            mouse_col: 0,
+            mouse_row: 0,
+            mouse_buttons: 0,
+            mouse_flags: 0,
+            mouse_protocol: MouseProtocol::X10,
+            combine_chars: vec![0; 16],
+            combine_width: 0,
+            combine_pos: VTermPos::default(),
+            mode: VTermModeFlags {
+                autowrap: true,
+                cursor_visible: true,
+                ..Default::default()
+            },
+            encoding,
+            encoding_utf8,
+            gl_set: 0,
+            gr_set: 2,
+            gsingle_set: -1,
+            pen: VTermPen::default(),
+            default_fg,
+            default_bg,
+            colors,
+            bold_is_highbright: false,
+            protected_cell: false,
+            saved: SavedState::default(),
+            tmp: TempState::default(),
+            selection: SelectionInfo::default(),
+        }
+    }
+
+    /// Get the effective scroll region bottom
+    #[inline]
+    pub fn scrollregion_bottom(&self) -> c_int {
+        if self.scrollregion_bottom > -1 {
+            self.scrollregion_bottom
+        } else {
+            self.rows
+        }
+    }
+
+    /// Get the effective scroll region left
+    #[inline]
+    pub fn scrollregion_left(&self) -> c_int {
+        if self.mode.leftrightmargin {
+            self.scrollregion_left
+        } else {
+            0
+        }
+    }
+
+    /// Get the effective scroll region right
+    #[inline]
+    pub fn scrollregion_right(&self) -> c_int {
+        if self.mode.leftrightmargin && self.scrollregion_right > -1 {
+            self.scrollregion_right
+        } else {
+            self.cols
+        }
+    }
+
+    /// Get the width of a row (accounting for double-width lines)
+    #[inline]
+    pub fn row_width(&self, row: c_int) -> c_int {
+        if let Some(ref lineinfo) = self.lineinfos[self.lineinfo_idx]
+            && (row as usize) < lineinfo.len()
+            && lineinfo[row as usize].doublewidth != 0
+        {
+            return self.cols / 2;
+        }
+        self.cols
+    }
+
+    /// Get the width of the current row
+    #[inline]
+    pub fn this_row_width(&self) -> c_int {
+        self.row_width(self.pos.row)
+    }
+
+    /// Get current line info
+    pub fn lineinfo(&self) -> Option<&[VTermLineInfo]> {
+        self.lineinfos[self.lineinfo_idx].as_deref()
+    }
+
+    /// Get mutable line info
+    pub fn lineinfo_mut(&mut self) -> Option<&mut [VTermLineInfo]> {
+        self.lineinfos[self.lineinfo_idx].as_deref_mut()
+    }
+
+    /// Reset the terminal state
+    pub fn reset(&mut self, hard: bool) {
+        // Reset cursor position
+        self.pos = VTermPos::default();
+        self.at_phantom = false;
+
+        // Reset scroll region
+        self.scrollregion_top = 0;
+        self.scrollregion_bottom = -1;
+        self.scrollregion_left = 0;
+        self.scrollregion_right = -1;
+
+        // Reset mode flags
+        self.mode = VTermModeFlags {
+            autowrap: true,
+            cursor_visible: true,
+            ..Default::default()
+        };
+
+        // Reset encoding
+        self.gl_set = 0;
+        self.gr_set = 2;
+        self.gsingle_set = -1;
+
+        // Reset pen
+        self.pen = VTermPen::default();
+        self.pen.fg = self.default_fg;
+        self.pen.bg = self.default_bg;
+
+        // Reset protected cell
+        self.protected_cell = false;
+
+        if hard {
+            // Reset tab stops (every 8 columns)
+            for byte in &mut self.tabstops {
+                *byte = 0;
+            }
+            for i in (0..self.cols).step_by(8) {
+                let byte_idx = (i / 8) as usize;
+                let bit_idx = (i % 8) as usize;
+                if byte_idx < self.tabstops.len() {
+                    self.tabstops[byte_idx] |= 1 << bit_idx;
+                }
+            }
+
+            // Reset line info
+            for lineinfo in self.lineinfos.iter_mut().flatten() {
+                for info in lineinfo.iter_mut() {
+                    *info = VTermLineInfo::default();
+                }
+            }
+
+            // Reset mouse state
+            self.mouse_col = 0;
+            self.mouse_row = 0;
+            self.mouse_buttons = 0;
+            self.mouse_flags = 0;
+            self.mouse_protocol = MouseProtocol::X10;
+
+            // Reset combine state
+            self.combine_chars.fill(0);
+            self.combine_width = 0;
+            self.combine_pos = VTermPos::default();
+        }
+
+        // Call initpen callback
+        if let Some(callbacks) = self.callbacks {
+            unsafe {
+                if let Some(initpen) = (*callbacks).initpen {
+                    initpen(self.cbdata);
+                }
+            }
+        }
+
+        self.resetpen();
+    }
+
+    fn resetpen(&mut self) {
+        use crate::pen::VTermAttr;
+
+        self.pen.bold = false;
+        self.call_setpenattr(VTermAttr::Bold, VTermValue { boolean: 0 });
+
+        self.pen.underline = 0;
+        self.call_setpenattr(VTermAttr::Underline, VTermValue { number: 0 });
+
+        self.pen.italic = false;
+        self.call_setpenattr(VTermAttr::Italic, VTermValue { boolean: 0 });
+
+        self.pen.blink = false;
+        self.call_setpenattr(VTermAttr::Blink, VTermValue { boolean: 0 });
+
+        self.pen.reverse = false;
+        self.call_setpenattr(VTermAttr::Reverse, VTermValue { boolean: 0 });
+
+        self.pen.conceal = false;
+        self.call_setpenattr(VTermAttr::Conceal, VTermValue { boolean: 0 });
+
+        self.pen.strike = false;
+        self.call_setpenattr(VTermAttr::Strike, VTermValue { boolean: 0 });
+
+        self.pen.font = 0;
+        self.call_setpenattr(VTermAttr::Font, VTermValue { number: 0 });
+
+        self.pen.small = false;
+        self.call_setpenattr(VTermAttr::Small, VTermValue { boolean: 0 });
+
+        self.pen.baseline = 0;
+        self.call_setpenattr(VTermAttr::Baseline, VTermValue { number: 0 });
+
+        self.pen.fg = self.default_fg;
+        self.call_setpenattr(
+            VTermAttr::Foreground,
+            VTermValue {
+                color: self.default_fg,
+            },
+        );
+
+        self.pen.bg = self.default_bg;
+        self.call_setpenattr(
+            VTermAttr::Background,
+            VTermValue {
+                color: self.default_bg,
+            },
+        );
+    }
+
+    fn call_setpenattr(&self, attr: crate::pen::VTermAttr, val: VTermValue) {
+        if let Some(callbacks) = self.callbacks {
+            unsafe {
+                if let Some(setpenattr) = (*callbacks).setpenattr {
+                    let mut val_copy = val;
+                    setpenattr(attr, &mut val_copy, self.cbdata);
+                }
+            }
+        }
+    }
+
+    /// Set callbacks
+    pub fn set_callbacks(&mut self, callbacks: *const VTermStateCallbacks, user: *mut c_void) {
+        self.callbacks = if callbacks.is_null() {
+            None
+        } else {
+            Some(callbacks)
+        };
+        self.cbdata = user;
+    }
+
+    /// Get callback data
+    pub fn get_cbdata(&self) -> *mut c_void {
+        self.cbdata
+    }
+
+    /// Set fallback callbacks
+    pub fn set_fallbacks(&mut self, fallbacks: *const VTermStateFallbacks, user: *mut c_void) {
+        self.fallbacks = if fallbacks.is_null() {
+            None
+        } else {
+            Some(fallbacks)
+        };
+        self.fbdata = user;
+    }
+
+    /// Get fallback data
+    pub fn get_fbdata(&self) -> *mut c_void {
+        self.fbdata
+    }
+
+    /// Get cursor position
+    pub fn get_cursorpos(&self) -> VTermPos {
+        self.pos
+    }
+
+    /// Get default colors
+    pub fn get_default_colors(&self) -> (VTermColor, VTermColor) {
+        (self.default_fg, self.default_bg)
+    }
+
+    /// Set default colors
+    pub fn set_default_colors(&mut self, fg: Option<&VTermColor>, bg: Option<&VTermColor>) {
+        if let Some(fg) = fg {
+            self.default_fg = *fg;
+            unsafe {
+                self.default_fg.type_ =
+                    (self.default_fg.type_ & !VTERM_COLOR_DEFAULT_MASK) | VTERM_COLOR_DEFAULT_FG;
+            }
+        }
+        if let Some(bg) = bg {
+            self.default_bg = *bg;
+            unsafe {
+                self.default_bg.type_ =
+                    (self.default_bg.type_ & !VTERM_COLOR_DEFAULT_MASK) | VTERM_COLOR_DEFAULT_BG;
+            }
+        }
+    }
+
+    /// Get palette color
+    pub fn get_palette_color(&self, index: c_int) -> Option<VTermColor> {
+        if index >= 0 && (index as usize) < self.colors.len() {
+            Some(self.colors[index as usize])
+        } else {
+            None
+        }
+    }
+
+    /// Set palette color
+    pub fn set_palette_color(&mut self, index: c_int, color: &VTermColor) {
+        if index >= 0 && (index as usize) < self.colors.len() {
+            self.colors[index as usize] = *color;
+        }
+    }
+
+    /// Set bold-is-highbright mode
+    pub fn set_bold_highbright(&mut self, bold_is_highbright: bool) {
+        self.bold_is_highbright = bold_is_highbright;
+    }
+
+    /// Convert indexed color to RGB
+    pub fn convert_color_to_rgb(&self, color: &mut VTermColor) {
+        if color.is_indexed()
+            && let Some(idx) = color.get_index()
+        {
+            let idx = idx as usize;
+            if idx < 16 {
+                // Use palette color
+                let rgb = self.colors[idx];
+                if let Some((r, g, b)) = rgb.get_rgb() {
+                    *color = VTermColor::rgb(r, g, b);
+                }
+            } else if idx < 232 {
+                // 216-color cube
+                let i = idx - 16;
+                let r = crate::pen::RAMP6[(i / 36) % 6];
+                let g = crate::pen::RAMP6[(i / 6) % 6];
+                let b = crate::pen::RAMP6[i % 6];
+                *color = VTermColor::rgb(r, g, b);
+            } else if idx < 256 {
+                // 24 greyscales
+                let grey = crate::pen::RAMP24[idx - 232];
+                *color = VTermColor::rgb(grey, grey, grey);
+            }
+        }
+    }
+
+    /// Get line info for a row
+    pub fn get_lineinfo(&self, row: c_int) -> Option<&VTermLineInfo> {
+        if let Some(ref lineinfo) = self.lineinfos[self.lineinfo_idx]
+            && row >= 0
+            && (row as usize) < lineinfo.len()
+        {
+            return Some(&lineinfo[row as usize]);
+        }
+        None
+    }
+
+    /// Focus in event
+    pub fn focus_in(&mut self) {
+        if self.mode.report_focus {
+            // Send focus in escape sequence
+            if let Some(vt) = unsafe { self.vt.as_mut() } {
+                vt.push_output(b"\x1b[I");
+            }
+        }
+    }
+
+    /// Focus out event
+    pub fn focus_out(&mut self) {
+        if self.mode.report_focus {
+            // Send focus out escape sequence
+            if let Some(vt) = unsafe { self.vt.as_mut() } {
+                vt.push_output(b"\x1b[O");
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Helper Functions
+// ============================================================================
+
+/// Get the value type for a property
+pub fn get_prop_type(prop: VTermProp) -> VTermValueType {
+    match prop {
+        VTermProp::CursorVisible => VTermValueType::Bool,
+        VTermProp::CursorBlink => VTermValueType::Bool,
+        VTermProp::AltScreen => VTermValueType::Bool,
+        VTermProp::Title => VTermValueType::String,
+        VTermProp::IconName => VTermValueType::String,
+        VTermProp::Reverse => VTermValueType::Bool,
+        VTermProp::CursorShape => VTermValueType::Int,
+        VTermProp::Mouse => VTermValueType::Int,
+        VTermProp::FocusReport => VTermValueType::Bool,
+    }
+}
+
+// ============================================================================
+// FFI Functions
+// ============================================================================
+
+/// Get the value type for a property
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_get_prop_type(prop: VTermProp) -> VTermValueType {
+    get_prop_type(prop)
+}
+
+/// Obtain the state layer from a VTerm
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_obtain_state(vt: *mut VTerm) -> *mut VTermState {
+    if vt.is_null() {
+        return ptr::null_mut();
+    }
+
+    unsafe {
+        let vt_ref = &mut *vt;
+
+        // If state already exists, return it
+        if let Some(ref mut state) = vt_ref.state {
+            return state.as_mut() as *mut VTermState;
+        }
+
+        // Create new state
+        let state = Box::new(VTermState::new(vt, vt_ref.rows, vt_ref.cols));
+        vt_ref.state = Some(state);
+
+        if let Some(ref mut state) = vt_ref.state {
+            let state_ptr = state.as_mut() as *mut VTermState;
+
+            // Set up parser callbacks to forward to state layer
+            vt_ref.parser_set_callbacks(
+                &parser_bridge::STATE_PARSER_CALLBACKS as *const _,
+                state_ptr as *mut c_void,
+            );
+
+            state_ptr
+        } else {
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Reset the state
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_reset(state: *mut VTermState, hard: c_int) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        (*state).reset(hard != 0);
+    }
+}
+
+/// Set state callbacks
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_set_callbacks(
+    state: *mut VTermState,
+    callbacks: *const VTermStateCallbacks,
+    user: *mut c_void,
+) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        (*state).set_callbacks(callbacks, user);
+    }
+}
+
+/// Get callback data
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_get_cbdata(state: *mut VTermState) -> *mut c_void {
+    if state.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe { (*state).get_cbdata() }
+}
+
+/// Set fallback callbacks
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_set_unrecognised_fallbacks(
+    state: *mut VTermState,
+    fallbacks: *const VTermStateFallbacks,
+    user: *mut c_void,
+) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        (*state).set_fallbacks(fallbacks, user);
+    }
+}
+
+/// Get fallback data
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_get_unrecognised_fbdata(state: *mut VTermState) -> *mut c_void {
+    if state.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe { (*state).get_fbdata() }
+}
+
+/// Get cursor position
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_get_cursorpos(state: *const VTermState, cursorpos: *mut VTermPos) {
+    if state.is_null() || cursorpos.is_null() {
+        return;
+    }
+    unsafe {
+        *cursorpos = (*state).get_cursorpos();
+    }
+}
+
+/// Get default colors
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_get_default_colors(
+    state: *const VTermState,
+    default_fg: *mut VTermColor,
+    default_bg: *mut VTermColor,
+) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        let (fg, bg) = (*state).get_default_colors();
+        if !default_fg.is_null() {
+            *default_fg = fg;
+        }
+        if !default_bg.is_null() {
+            *default_bg = bg;
+        }
+    }
+}
+
+/// Set default colors
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_set_default_colors(
+    state: *mut VTermState,
+    default_fg: *const VTermColor,
+    default_bg: *const VTermColor,
+) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        let fg = if default_fg.is_null() {
+            None
+        } else {
+            Some(&*default_fg)
+        };
+        let bg = if default_bg.is_null() {
+            None
+        } else {
+            Some(&*default_bg)
+        };
+        (*state).set_default_colors(fg, bg);
+    }
+}
+
+/// Get palette color
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_get_palette_color(
+    state: *const VTermState,
+    index: c_int,
+    col: *mut VTermColor,
+) {
+    if state.is_null() || col.is_null() {
+        return;
+    }
+    unsafe {
+        if let Some(color) = (*state).get_palette_color(index) {
+            *col = color;
+        }
+    }
+}
+
+/// Set palette color
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_set_palette_color(
+    state: *mut VTermState,
+    index: c_int,
+    col: *const VTermColor,
+) {
+    if state.is_null() || col.is_null() {
+        return;
+    }
+    unsafe {
+        (*state).set_palette_color(index, &*col);
+    }
+}
+
+/// Set bold-is-highbright mode
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_set_bold_highbright(
+    state: *mut VTermState,
+    bold_is_highbright: c_int,
+) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        (*state).set_bold_highbright(bold_is_highbright != 0);
+    }
+}
+
+/// Convert color to RGB
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_convert_color_to_rgb(state: *const VTermState, col: *mut VTermColor) {
+    if state.is_null() || col.is_null() {
+        return;
+    }
+    unsafe {
+        (*state).convert_color_to_rgb(&mut *col);
+    }
+}
+
+/// Get pen attribute
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_get_penattr(
+    state: *const VTermState,
+    attr: VTermAttr,
+    val: *mut VTermValue,
+) -> c_int {
+    if state.is_null() || val.is_null() {
+        return 0;
+    }
+    unsafe {
+        let pen = &(*state).pen;
+        match attr {
+            VTermAttr::Bold => {
+                (*val).boolean = pen.bold as c_int;
+                1
+            }
+            VTermAttr::Underline => {
+                (*val).number = pen.underline as c_int;
+                1
+            }
+            VTermAttr::Italic => {
+                (*val).boolean = pen.italic as c_int;
+                1
+            }
+            VTermAttr::Blink => {
+                (*val).boolean = pen.blink as c_int;
+                1
+            }
+            VTermAttr::Reverse => {
+                (*val).boolean = pen.reverse as c_int;
+                1
+            }
+            VTermAttr::Conceal => {
+                (*val).boolean = pen.conceal as c_int;
+                1
+            }
+            VTermAttr::Strike => {
+                (*val).boolean = pen.strike as c_int;
+                1
+            }
+            VTermAttr::Font => {
+                (*val).number = pen.font as c_int;
+                1
+            }
+            VTermAttr::Foreground => {
+                (*val).color = pen.fg;
+                1
+            }
+            VTermAttr::Background => {
+                (*val).color = pen.bg;
+                1
+            }
+            VTermAttr::Small => {
+                (*val).boolean = pen.small as c_int;
+                1
+            }
+            VTermAttr::Baseline => {
+                (*val).number = pen.baseline as c_int;
+                1
+            }
+        }
+    }
+}
+
+/// Set terminal property
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_set_termprop(
+    state: *mut VTermState,
+    prop: VTermProp,
+    val: *mut VTermValue,
+) -> c_int {
+    if state.is_null() || val.is_null() {
+        return 0;
+    }
+    unsafe {
+        let state_ref = &mut *state;
+        match prop {
+            VTermProp::CursorVisible => {
+                state_ref.mode.cursor_visible = (*val).boolean != 0;
+                1
+            }
+            VTermProp::CursorBlink => {
+                state_ref.mode.cursor_blink = (*val).boolean != 0;
+                1
+            }
+            VTermProp::AltScreen => {
+                let alt = (*val).boolean != 0;
+                state_ref.mode.alt_screen = alt;
+                state_ref.lineinfo_idx = if alt {
+                    BUFIDX_ALTSCREEN
+                } else {
+                    BUFIDX_PRIMARY
+                };
+                1
+            }
+            VTermProp::Reverse => {
+                state_ref.mode.screen = (*val).boolean != 0;
+                1
+            }
+            VTermProp::CursorShape => {
+                state_ref.mode.cursor_shape = (*val).number as u8;
+                1
+            }
+            VTermProp::Mouse => {
+                let mouse = (*val).number;
+                state_ref.mouse_flags = match mouse {
+                    VTERM_PROP_MOUSE_CLICK => MOUSE_WANT_CLICK,
+                    VTERM_PROP_MOUSE_DRAG => MOUSE_WANT_CLICK | MOUSE_WANT_DRAG,
+                    VTERM_PROP_MOUSE_MOVE => MOUSE_WANT_CLICK | MOUSE_WANT_DRAG | MOUSE_WANT_MOVE,
+                    _ => 0,
+                };
+                1
+            }
+            VTermProp::FocusReport => {
+                state_ref.mode.report_focus = (*val).boolean != 0;
+                1
+            }
+            VTermProp::Title | VTermProp::IconName => {
+                // String properties - just acknowledge
+                1
+            }
+        }
+    }
+}
+
+/// Focus in event
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_focus_in(state: *mut VTermState) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        (*state).focus_in();
+    }
+}
+
+/// Focus out event
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_focus_out(state: *mut VTermState) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        (*state).focus_out();
+    }
+}
+
+/// Get line info
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_get_lineinfo(
+    state: *const VTermState,
+    row: c_int,
+) -> *const VTermLineInfo {
+    if state.is_null() {
+        return ptr::null();
+    }
+    unsafe {
+        match (*state).get_lineinfo(row) {
+            Some(info) => info as *const VTermLineInfo,
+            None => ptr::null(),
+        }
+    }
+}
+
+/// Set selection callbacks
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_set_selection_callbacks(
+    state: *mut VTermState,
+    callbacks: *const VTermSelectionCallbacks,
+    user: *mut c_void,
+    buffer: *mut c_char,
+    buflen: usize,
+) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        (*state).selection.callbacks = if callbacks.is_null() {
+            None
+        } else {
+            Some(callbacks)
+        };
+        (*state).selection.user = user;
+        (*state).selection.buffer = buffer;
+        (*state).selection.buflen = buflen;
+    }
+}
+
+/// Send selection
+#[unsafe(no_mangle)]
+pub extern "C" fn vterm_state_send_selection(
+    state: *mut VTermState,
+    mask: VTermSelectionMask,
+    frag: VTermStringFragment,
+) {
+    if state.is_null() {
+        return;
+    }
+    unsafe {
+        let state_ref = &mut *state;
+        if let Some(callbacks) = state_ref.selection.callbacks
+            && let Some(set_fn) = (*callbacks).set
+        {
+            set_fn(mask, frag, state_ref.selection.user);
+        }
+    }
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_vterm_state_new() {
+        let state = VTermState::new(ptr::null_mut(), 24, 80);
+        assert_eq!(state.rows, 24);
+        assert_eq!(state.cols, 80);
+        assert_eq!(state.pos.row, 0);
+        assert_eq!(state.pos.col, 0);
+        assert!(state.mode.autowrap);
+        assert!(state.mode.cursor_visible);
+    }
+
+    #[test]
+    fn test_vterm_state_reset() {
+        let mut state = VTermState::new(ptr::null_mut(), 24, 80);
+        state.pos.row = 10;
+        state.pos.col = 20;
+        state.mode.autowrap = false;
+
+        state.reset(false);
+
+        assert_eq!(state.pos.row, 0);
+        assert_eq!(state.pos.col, 0);
+        assert!(state.mode.autowrap);
+    }
+
+    #[test]
+    fn test_vterm_state_colors() {
+        let mut state = VTermState::new(ptr::null_mut(), 24, 80);
+
+        // Test default colors
+        let (fg, bg) = state.get_default_colors();
+        assert!(fg.is_default_fg());
+        assert!(bg.is_default_bg());
+
+        // Test palette colors
+        let color = state.get_palette_color(0).unwrap();
+        assert_eq!(color.get_rgb(), Some((0, 0, 0))); // Black
+
+        let color = state.get_palette_color(1).unwrap();
+        assert_eq!(color.get_rgb(), Some((224, 0, 0))); // Red
+    }
+
+    #[test]
+    fn test_vterm_state_convert_color() {
+        let state = VTermState::new(ptr::null_mut(), 24, 80);
+
+        // Test indexed color conversion
+        let mut color = VTermColor::indexed(1); // Red
+        state.convert_color_to_rgb(&mut color);
+        assert!(color.is_rgb());
+        assert_eq!(color.get_rgb(), Some((224, 0, 0)));
+
+        // Test 216-color cube
+        let mut color = VTermColor::indexed(196); // Pure red in cube
+        state.convert_color_to_rgb(&mut color);
+        assert!(color.is_rgb());
+        assert_eq!(color.get_rgb(), Some((255, 0, 0)));
+
+        // Test greyscale
+        let mut color = VTermColor::indexed(255); // White
+        state.convert_color_to_rgb(&mut color);
+        assert!(color.is_rgb());
+        assert_eq!(color.get_rgb(), Some((255, 255, 255)));
+    }
+
+    #[test]
+    fn test_vterm_state_scroll_region() {
+        let state = VTermState::new(ptr::null_mut(), 24, 80);
+
+        assert_eq!(state.scrollregion_bottom(), 24);
+        assert_eq!(state.scrollregion_left(), 0);
+        assert_eq!(state.scrollregion_right(), 80);
+    }
+
+    #[test]
+    fn test_vterm_state_row_width() {
+        let mut state = VTermState::new(ptr::null_mut(), 24, 80);
+
+        // Normal row
+        assert_eq!(state.row_width(0), 80);
+
+        // Double-width row
+        if let Some(ref mut lineinfo) = state.lineinfos[BUFIDX_PRIMARY] {
+            lineinfo[0].doublewidth = 1;
+        }
+        assert_eq!(state.row_width(0), 40);
+    }
+
+    #[test]
+    fn test_vterm_prop_type() {
+        assert_eq!(
+            get_prop_type(VTermProp::CursorVisible),
+            VTermValueType::Bool
+        );
+        assert_eq!(get_prop_type(VTermProp::CursorShape), VTermValueType::Int);
+        assert_eq!(get_prop_type(VTermProp::Title), VTermValueType::String);
+    }
+
+    #[test]
+    fn test_vterm_mode_flags() {
+        let mut state = VTermState::new(ptr::null_mut(), 24, 80);
+
+        // Test initial state
+        assert!(state.mode.autowrap);
+        assert!(state.mode.cursor_visible);
+        assert!(!state.mode.alt_screen);
+
+        // Test setting properties
+        let mut val = VTermValue { boolean: 0 };
+        unsafe {
+            vterm_state_set_termprop(&mut state, VTermProp::CursorVisible, &mut val);
+        }
+        assert!(!state.mode.cursor_visible);
+    }
+
+    #[test]
+    fn test_ffi_null_safety() {
+        // All FFI functions should handle null pointers gracefully
+        unsafe {
+            assert!(vterm_obtain_state(ptr::null_mut()).is_null());
+            vterm_state_reset(ptr::null_mut(), 1);
+            vterm_state_set_callbacks(ptr::null_mut(), ptr::null(), ptr::null_mut());
+            assert!(vterm_state_get_cbdata(ptr::null_mut()).is_null());
+            vterm_state_get_cursorpos(ptr::null(), ptr::null_mut());
+            vterm_state_get_default_colors(ptr::null(), ptr::null_mut(), ptr::null_mut());
+            vterm_state_set_default_colors(ptr::null_mut(), ptr::null(), ptr::null());
+            vterm_state_get_palette_color(ptr::null(), 0, ptr::null_mut());
+            vterm_state_set_palette_color(ptr::null_mut(), 0, ptr::null());
+            vterm_state_set_bold_highbright(ptr::null_mut(), 0);
+            vterm_state_convert_color_to_rgb(ptr::null(), ptr::null_mut());
+            assert_eq!(
+                vterm_state_get_penattr(ptr::null(), VTermAttr::Bold, ptr::null_mut()),
+                0
+            );
+            assert_eq!(
+                vterm_state_set_termprop(
+                    ptr::null_mut(),
+                    VTermProp::CursorVisible,
+                    ptr::null_mut()
+                ),
+                0
+            );
+            vterm_state_focus_in(ptr::null_mut());
+            vterm_state_focus_out(ptr::null_mut());
+            assert!(vterm_state_get_lineinfo(ptr::null(), 0).is_null());
+        }
+    }
+}

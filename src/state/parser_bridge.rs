@@ -1,0 +1,353 @@
+//! Bridge between parser layer and state layer
+//!
+//! This module provides the parser callbacks that forward parsed sequences
+//! to the state layer for processing.
+
+#![allow(unsafe_op_in_unsafe_fn)]
+
+use std::os::raw::{c_char, c_int, c_void};
+
+use crate::types::VTermStringFragment;
+use crate::vterm::VTermParserCallbacks;
+
+use super::VTermState;
+
+unsafe extern "C" fn on_text(bytes: *const c_char, len: usize, user: *mut c_void) -> c_int {
+    if user.is_null() || bytes.is_null() || len == 0 {
+        return 0;
+    }
+
+    let state = &mut *(user as *mut VTermState);
+    let text = std::slice::from_raw_parts(bytes as *const u8, len);
+
+    state.on_text(text) as c_int
+}
+
+/// Parser callback: control character
+unsafe extern "C" fn on_control(control: u8, user: *mut c_void) -> c_int {
+    if user.is_null() {
+        return 0;
+    }
+
+    let state = &mut *(user as *mut VTermState);
+    state.on_control(control) as c_int
+}
+
+/// Parser callback: escape sequence
+unsafe extern "C" fn on_escape(bytes: *const c_char, len: usize, user: *mut c_void) -> c_int {
+    if user.is_null() || bytes.is_null() || len == 0 {
+        return 0;
+    }
+
+    let state = &mut *(user as *mut VTermState);
+    let seq = std::slice::from_raw_parts(bytes as *const u8, len);
+
+    // Handle escape sequences
+    match seq[0] {
+        b' ' if len == 2 => {
+            // S7C1T / S8C1T
+            match seq[1] {
+                b'F' => {
+                    // S7C1T - 7-bit controls
+                    if let Some(vt) = state.vt.as_mut() {
+                        vt.mode.ctrl8bit = false;
+                    }
+                    2
+                }
+                b'G' => {
+                    // S8C1T - 8-bit controls
+                    if let Some(vt) = state.vt.as_mut() {
+                        vt.mode.ctrl8bit = true;
+                    }
+                    2
+                }
+                _ => 0,
+            }
+        }
+        b'7' => {
+            // DECSC - Save Cursor
+            state.savecursor(true);
+            1
+        }
+        b'8' => {
+            // DECRC - Restore Cursor
+            state.savecursor(false);
+            1
+        }
+        b'=' => {
+            // DECKPAM - Keypad Application Mode
+            state.mode.keypad = true;
+            1
+        }
+        b'>' => {
+            // DECKPNM - Keypad Numeric Mode
+            state.mode.keypad = false;
+            1
+        }
+        b'c' => {
+            // RIS - Reset to Initial State
+            state.reset(true);
+            1
+        }
+        b'n' => {
+            // LS2 - Locking Shift 2
+            state.gl_set = 2;
+            1
+        }
+        b'o' => {
+            // LS3 - Locking Shift 3
+            state.gl_set = 3;
+            1
+        }
+        b'~' => {
+            // LS1R - Locking Shift 1 Right
+            state.gr_set = 1;
+            1
+        }
+        b'}' => {
+            // LS2R - Locking Shift 2 Right
+            state.gr_set = 2;
+            1
+        }
+        b'|' => {
+            // LS3R - Locking Shift 3 Right
+            state.gr_set = 3;
+            1
+        }
+        b'#' if len == 2 => {
+            match seq[1] {
+                b'3' => {
+                    // DECDHL top
+                    if !state.mode.leftrightmargin {
+                        state.set_lineinfo(state.pos.row, false, 1, 1);
+                    }
+                    2
+                }
+                b'4' => {
+                    // DECDHL bottom
+                    if !state.mode.leftrightmargin {
+                        state.set_lineinfo(state.pos.row, false, 1, 2);
+                    }
+                    2
+                }
+                b'5' => {
+                    // DECSWL
+                    if !state.mode.leftrightmargin {
+                        state.set_lineinfo(state.pos.row, false, 0, 0);
+                    }
+                    2
+                }
+                b'6' => {
+                    // DECDWL
+                    if !state.mode.leftrightmargin {
+                        state.set_lineinfo(state.pos.row, false, 1, 0);
+                    }
+                    2
+                }
+                b'8' => {
+                    // DECALN - Fill screen with E's
+                    let e_char = [b'E' as u32, 0];
+                    for row in 0..state.rows {
+                        let row_width = state.row_width(row);
+                        for col in 0..row_width {
+                            let pos = crate::types::VTermPos { row, col };
+                            state.putglyph(&e_char, 1, pos);
+                        }
+                    }
+                    2
+                }
+                _ => 0,
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Parser callback: CSI sequence
+unsafe extern "C" fn on_csi(
+    leader: *const c_char,
+    args: *const i64,
+    argcount: c_int,
+    intermed: *const c_char,
+    command: c_char,
+    user: *mut c_void,
+) -> c_int {
+    if user.is_null() {
+        return 0;
+    }
+
+    let state = &mut *(user as *mut VTermState);
+
+    // Convert leader to slice
+    let leader_slice = if leader.is_null() {
+        &[]
+    } else {
+        let mut len = 0;
+        while *leader.add(len) != 0 {
+            len += 1;
+        }
+        std::slice::from_raw_parts(leader as *const u8, len)
+    };
+
+    // Convert args to slice
+    let args_slice = if args.is_null() || argcount <= 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(args, argcount as usize)
+    };
+
+    // Convert intermed to slice
+    let intermed_slice = if intermed.is_null() {
+        &[]
+    } else {
+        let mut len = 0;
+        while *intermed.add(len) != 0 {
+            len += 1;
+        }
+        std::slice::from_raw_parts(intermed as *const u8, len)
+    };
+
+    state.on_csi(
+        leader_slice,
+        args_slice,
+        argcount,
+        intermed_slice,
+        command as u8,
+    ) as c_int
+}
+
+/// Parser callback: OSC sequence
+unsafe extern "C" fn on_osc(command: c_int, frag: VTermStringFragment, user: *mut c_void) -> c_int {
+    if user.is_null() {
+        return 0;
+    }
+
+    let _state = &mut *(user as *mut VTermState);
+
+    // TODO: Implement OSC handling (title, colors, etc.)
+    let _ = command;
+    let _ = frag;
+
+    1
+}
+
+/// Parser callback: DCS sequence
+unsafe extern "C" fn on_dcs(
+    _command: *const c_char,
+    _commandlen: usize,
+    _frag: VTermStringFragment,
+    user: *mut c_void,
+) -> c_int {
+    if user.is_null() {
+        return 0;
+    }
+
+    // TODO: Implement DCS handling
+    1
+}
+
+/// Parser callback: APC sequence
+unsafe extern "C" fn on_apc(_frag: VTermStringFragment, user: *mut c_void) -> c_int {
+    if user.is_null() {
+        return 0;
+    }
+
+    // APC sequences are typically ignored
+    1
+}
+
+/// Parser callback: PM sequence
+unsafe extern "C" fn on_pm(_frag: VTermStringFragment, user: *mut c_void) -> c_int {
+    if user.is_null() {
+        return 0;
+    }
+
+    // PM sequences are typically ignored
+    1
+}
+
+/// Parser callback: SOS sequence
+unsafe extern "C" fn on_sos(_frag: VTermStringFragment, user: *mut c_void) -> c_int {
+    if user.is_null() {
+        return 0;
+    }
+
+    // SOS sequences are typically ignored
+    1
+}
+
+/// Parser callback: resize
+unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c_int {
+    if user.is_null() {
+        return 0;
+    }
+
+    let state = &mut *(user as *mut VTermState);
+
+    // Update state dimensions
+    state.rows = rows;
+    state.cols = cols;
+
+    // Resize tabstops
+    let tabstops_len = ((cols + 7) / 8) as usize;
+    state.tabstops.resize(tabstops_len, 0);
+
+    // Resize line info
+    for lineinfo in state.lineinfos.iter_mut().flatten() {
+        lineinfo.resize(rows as usize, super::VTermLineInfo::default());
+    }
+
+    // Clamp cursor position
+    if state.pos.row >= rows {
+        state.pos.row = rows - 1;
+    }
+    if state.pos.col >= cols {
+        state.pos.col = cols - 1;
+    }
+
+    1
+}
+
+/// Static parser callbacks for the state layer
+pub static STATE_PARSER_CALLBACKS: VTermParserCallbacks = VTermParserCallbacks {
+    text: Some(on_text),
+    control: Some(on_control),
+    escape: Some(on_escape),
+    csi: Some(on_csi),
+    osc: Some(on_osc),
+    dcs: Some(on_dcs),
+    apc: Some(on_apc),
+    pm: Some(on_pm),
+    sos: Some(on_sos),
+    resize: Some(on_resize),
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr;
+
+    #[test]
+    fn test_on_control_null_safety() {
+        unsafe {
+            assert_eq!(on_control(0x0d, ptr::null_mut()), 0);
+        }
+    }
+
+    #[test]
+    fn test_on_csi_null_safety() {
+        unsafe {
+            assert_eq!(
+                on_csi(
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                    ptr::null(),
+                    b'H' as c_char,
+                    ptr::null_mut()
+                ),
+                0
+            );
+        }
+    }
+}

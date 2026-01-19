@@ -1,0 +1,15 @@
+[package]
+name = "libvterm-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+atty = "0.2"
+
+[[bin]]
+name = "vterm-dump"
+path = "src/bin/vterm_dump.rs"
+
+[[bin]]
+name = "unterm"
+path = "src/bin/unterm.rs"

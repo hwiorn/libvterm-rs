@@ -5,6 +5,7 @@
 
 pub mod color;
 pub mod encoding;
+pub mod graphics;
 pub mod input;
 pub mod parser;
 pub mod pen;
@@ -16,6 +17,7 @@ pub mod vterm;
 
 pub use color::*;
 pub use encoding::*;
+pub use graphics::*;
 pub use input::*;
 pub use parser::*;
 pub use pen::*;

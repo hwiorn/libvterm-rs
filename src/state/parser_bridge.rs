@@ -234,17 +234,34 @@ unsafe extern "C" fn on_osc(command: c_int, frag: VTermStringFragment, user: *mu
 
 /// Parser callback: DCS sequence
 unsafe extern "C" fn on_dcs(
-    _command: *const c_char,
-    _commandlen: usize,
-    _frag: VTermStringFragment,
+    command: *const c_char,
+    commandlen: usize,
+    frag: VTermStringFragment,
     user: *mut c_void,
 ) -> c_int {
     if user.is_null() {
         return 0;
     }
 
-    // TODO: Implement DCS handling
-    1
+    let state = &mut *(user as *mut VTermState);
+
+    if commandlen == 0 {
+        return 1;
+    }
+
+    let cmd_byte = *command as u8;
+
+    match cmd_byte {
+        b'q' => {
+            let data = if frag.str_.is_null() || frag.len == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(frag.str_ as *const u8, frag.len)
+            };
+            state.graphics.handle_sixel(data) as c_int
+        }
+        _ => 1,
+    }
 }
 
 /// Parser callback: APC sequence

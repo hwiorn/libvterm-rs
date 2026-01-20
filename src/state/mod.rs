@@ -22,6 +22,7 @@ use crate::color::{
     VTERM_COLOR_DEFAULT_BG, VTERM_COLOR_DEFAULT_FG, VTERM_COLOR_DEFAULT_MASK, VTermColor,
 };
 use crate::encoding::{VTermEncoding, VTermEncodingType, vterm_lookup_encoding};
+use crate::graphics::GraphicsState;
 use crate::pen::{VTermAttr, VTermPen, VTermValueType, lookup_default_color_ansi};
 use crate::types::{VTermPos, VTermRect, VTermStringFragment, VTERM_MAX_CHARS_PER_CELL};
 use crate::vterm::VTerm;
@@ -424,6 +425,9 @@ pub struct VTermState {
 
     /// Selection handling
     pub(crate) selection: SelectionInfo,
+
+    /// Graphics protocol handling
+    pub(crate) graphics: GraphicsState,
 }
 
 impl VTermState {
@@ -534,6 +538,7 @@ impl VTermState {
             saved: SavedState::default(),
             tmp: TempState::default(),
             selection: SelectionInfo::default(),
+            graphics: GraphicsState::new(),
         }
     }
 

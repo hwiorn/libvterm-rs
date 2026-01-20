@@ -16,12 +16,14 @@ pub mod parser_bridge;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 
+use smallvec::SmallVec;
+
 use crate::color::{
     VTERM_COLOR_DEFAULT_BG, VTERM_COLOR_DEFAULT_FG, VTERM_COLOR_DEFAULT_MASK, VTermColor,
 };
 use crate::encoding::{VTermEncoding, VTermEncodingType, vterm_lookup_encoding};
 use crate::pen::{VTermAttr, VTermPen, VTermValueType, lookup_default_color_ansi};
-use crate::types::{VTermPos, VTermRect, VTermStringFragment};
+use crate::types::{VTermPos, VTermRect, VTermStringFragment, VTERM_MAX_CHARS_PER_CELL};
 use crate::vterm::VTerm;
 
 /// Encoding instance with state data
@@ -383,8 +385,8 @@ pub struct VTermState {
     pub(crate) mouse_flags: c_int,
     pub(crate) mouse_protocol: MouseProtocol,
 
-    /// Last glyph output for Unicode recombining
-    pub(crate) combine_chars: Vec<u32>,
+    /// Last glyph output for Unicode recombining (inline up to 6 chars)
+    pub(crate) combine_chars: SmallVec<[u32; VTERM_MAX_CHARS_PER_CELL]>,
     pub(crate) combine_width: c_int,
     pub(crate) combine_pos: VTermPos,
 
@@ -510,7 +512,7 @@ impl VTermState {
             mouse_buttons: 0,
             mouse_flags: 0,
             mouse_protocol: MouseProtocol::X10,
-            combine_chars: vec![0; 16],
+            combine_chars: SmallVec::new(),
             combine_width: 0,
             combine_pos: VTermPos::default(),
             mode: VTermModeFlags {
@@ -652,8 +654,7 @@ impl VTermState {
             self.mouse_flags = 0;
             self.mouse_protocol = MouseProtocol::X10;
 
-            // Reset combine state
-            self.combine_chars.fill(0);
+            self.combine_chars.clear();
             self.combine_width = 0;
             self.combine_pos = VTermPos::default();
         }

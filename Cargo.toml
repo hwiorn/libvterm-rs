@@ -8,6 +8,7 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 atty = "0.2"
+smallvec = "1.13"
 
 [[bin]]
 name = "vterm-dump"

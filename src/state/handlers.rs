@@ -329,11 +329,8 @@ impl VTermState {
                 continue;
             }
 
-            // Check for combining character
             if crate::unicode::vterm_unicode_is_combining(codepoint) {
-                // Append to previous cell's chars array
                 if !self.combine_chars.is_empty() && self.combine_chars[0] != 0 {
-                    // Find first empty slot in combine_chars
                     let mut slot = 1;
                     while slot < crate::types::VTERM_MAX_CHARS_PER_CELL
                         && slot < self.combine_chars.len()
@@ -341,15 +338,14 @@ impl VTermState {
                     {
                         slot += 1;
                     }
-                    if slot < crate::types::VTERM_MAX_CHARS_PER_CELL
-                        && slot < self.combine_chars.len()
-                    {
+                    if slot < crate::types::VTERM_MAX_CHARS_PER_CELL {
+                        if slot >= self.combine_chars.len() {
+                            self.combine_chars.resize(slot + 1, 0);
+                        }
                         self.combine_chars[slot] = codepoint;
                         if slot + 1 < self.combine_chars.len() {
                             self.combine_chars[slot + 1] = 0;
                         }
-                        // Re-output the glyph with the combining character
-                        // Use stack array to avoid heap allocation
                         let mut chars = [0u32; 16];
                         let len = self.combine_chars.len().min(16);
                         chars[..len].copy_from_slice(&self.combine_chars[..len]);
@@ -386,9 +382,8 @@ impl VTermState {
             let chars = [codepoint, 0, 0, 0, 0, 0];
             self.putglyph(&chars, width, self.pos);
 
-            // Save for combining characters
-            self.combine_chars.fill(0);
-            self.combine_chars[0] = codepoint;
+            self.combine_chars.clear();
+            self.combine_chars.push(codepoint);
             self.combine_width = width;
             self.combine_pos = self.pos;
 

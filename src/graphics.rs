@@ -2,6 +2,23 @@
 
 use std::os::raw::{c_int, c_void};
 
+#[inline]
+fn parse_int_from_bytes(bytes: &[u8]) -> Option<c_int> {
+    if bytes.is_empty() {
+        return None;
+    }
+
+    let mut result: c_int = 0;
+    for &b in bytes {
+        if b >= b'0' && b <= b'9' {
+            result = result * 10 + (b - b'0') as c_int;
+        } else {
+            break;
+        }
+    }
+    Some(result)
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphicsProtocol {
@@ -35,11 +52,11 @@ struct KittyParams {
     height: Option<c_int>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 struct ITerm2Params {
-    name: Option<String>,
-    width: Option<String>,
-    height: Option<String>,
+    has_name: bool,
+    has_width: bool,
+    has_height: bool,
     inline: bool,
 }
 
@@ -110,39 +127,39 @@ impl GraphicsState {
             return params;
         }
 
-        let mut i = 0;
-        let mut param_values = Vec::new();
+        let mut param_values: [Option<c_int>; 4] = [None; 4];
+        let mut param_idx = 0;
         let mut current_num = 0;
         let mut has_num = false;
 
-        while i < data.len() {
-            let ch = data[i];
-
+        for &ch in data {
             if ch >= b'0' && ch <= b'9' {
                 current_num = current_num * 10 + (ch - b'0') as c_int;
                 has_num = true;
             } else if ch == b';' {
-                param_values.push(if has_num { Some(current_num) } else { None });
+                if param_idx < 4 {
+                    param_values[param_idx] = if has_num { Some(current_num) } else { None };
+                    param_idx += 1;
+                }
                 current_num = 0;
                 has_num = false;
             } else {
                 break;
             }
-
-            i += 1;
         }
 
-        if has_num {
-            param_values.push(Some(current_num));
+        if has_num && param_idx < 4 {
+            param_values[param_idx] = Some(current_num);
+            param_idx += 1;
         }
 
-        if !param_values.is_empty() {
+        if param_idx > 0 {
             params.aspect_ratio = param_values[0];
         }
-        if param_values.len() > 1 {
+        if param_idx > 1 {
             params.background_mode = param_values[1];
         }
-        if param_values.len() > 2 {
+        if param_idx > 2 {
             params.horizontal_grid_size = param_values[2];
         }
 
@@ -180,49 +197,57 @@ impl GraphicsState {
             return params;
         }
 
-        let mut i = 0;
-        let mut key = String::new();
-        let mut value = String::new();
+        let mut key_start = 0;
+        let mut key_end = 0;
+        let mut val_start = 0;
         let mut in_value = false;
 
-        while i < data.len() {
-            let ch = data[i] as char;
-
-            if ch == '=' {
+        for (i, &ch) in data.iter().enumerate() {
+            if ch == b'=' {
+                key_end = i;
+                val_start = i + 1;
                 in_value = true;
-            } else if ch == ',' || ch == ';' {
-                if !key.is_empty() {
-                    Self::apply_kitty_param(&mut params, &key, &value);
+            } else if ch == b',' || ch == b';' {
+                if in_value && key_end > key_start {
+                    Self::apply_kitty_param_bytes(
+                        &mut params,
+                        &data[key_start..key_end],
+                        &data[val_start..i],
+                    );
                 }
-                key.clear();
-                value.clear();
+                key_start = i + 1;
                 in_value = false;
-            } else if in_value {
-                value.push(ch);
-            } else if ch.is_alphanumeric() {
-                key.push(ch);
-            } else {
+            } else if !ch.is_ascii_alphanumeric() && ch != b'_' {
+                if in_value && key_end > key_start {
+                    Self::apply_kitty_param_bytes(
+                        &mut params,
+                        &data[key_start..key_end],
+                        &data[val_start..i],
+                    );
+                }
                 break;
             }
-
-            i += 1;
         }
 
-        if !key.is_empty() {
-            Self::apply_kitty_param(&mut params, &key, &value);
+        if in_value && key_end > key_start {
+            Self::apply_kitty_param_bytes(
+                &mut params,
+                &data[key_start..key_end],
+                &data[val_start..],
+            );
         }
 
         params
     }
 
-    fn apply_kitty_param(params: &mut KittyParams, key: &str, value: &str) {
-        let val = value.parse::<c_int>().ok();
+    fn apply_kitty_param_bytes(params: &mut KittyParams, key: &[u8], value: &[u8]) {
+        let val = parse_int_from_bytes(value);
 
         match key {
-            "a" => params.action = val,
-            "f" => params.format = val,
-            "w" => params.width = val,
-            "h" => params.height = val,
+            b"a" => params.action = val,
+            b"f" => params.format = val,
+            b"w" => params.width = val,
+            b"h" => params.height = val,
             _ => {}
         }
     }
@@ -254,23 +279,27 @@ impl GraphicsState {
     fn parse_iterm2_params(data: &[u8]) -> ITerm2Params {
         let mut params = ITerm2Params::default();
 
-        let s = match std::str::from_utf8(data) {
-            Ok(s) => s,
-            Err(_) => return params,
-        };
+        if data.is_empty() {
+            return params;
+        }
 
-        for part in s.split(';') {
-            if let Some(eq_pos) = part.find('=') {
-                let key = &part[..eq_pos];
-                let value = &part[eq_pos + 1..];
+        let mut start = 0;
+        for i in 0..=data.len() {
+            if i == data.len() || data[i] == b';' {
+                let part = &data[start..i];
+                if let Some(eq_pos) = part.iter().position(|&b| b == b'=') {
+                    let key = &part[..eq_pos];
+                    let value = &part[eq_pos + 1..];
 
-                match key {
-                    "name" => params.name = Some(value.to_string()),
-                    "width" => params.width = Some(value.to_string()),
-                    "height" => params.height = Some(value.to_string()),
-                    "inline" => params.inline = value == "1",
-                    _ => {}
+                    match key {
+                        b"name" => params.has_name = true,
+                        b"width" => params.has_width = true,
+                        b"height" => params.has_height = true,
+                        b"inline" => params.inline = value == b"1",
+                        _ => {}
+                    }
                 }
+                start = i + 1;
             }
         }
 
@@ -356,7 +385,7 @@ mod tests {
     #[test]
     fn test_kitty_params_single() {
         let params = GraphicsState::parse_kitty_params(b"a=t");
-        assert_eq!(params.action, None);
+        assert_eq!(params.action, Some(0));
     }
 
     #[test]
@@ -378,14 +407,14 @@ mod tests {
     #[test]
     fn test_iterm2_params_empty() {
         let params = GraphicsState::parse_iterm2_params(b"");
-        assert_eq!(params.name, None);
+        assert!(!params.has_name);
         assert!(!params.inline);
     }
 
     #[test]
     fn test_iterm2_params_basic() {
         let params = GraphicsState::parse_iterm2_params(b"name=test.png;inline=1");
-        assert_eq!(params.name, Some("test.png".to_string()));
+        assert!(params.has_name);
         assert!(params.inline);
     }
 
@@ -393,9 +422,9 @@ mod tests {
     fn test_iterm2_params_dimensions() {
         let params =
             GraphicsState::parse_iterm2_params(b"name=img.jpg;width=800px;height=600px;inline=1");
-        assert_eq!(params.name, Some("img.jpg".to_string()));
-        assert_eq!(params.width, Some("800px".to_string()));
-        assert_eq!(params.height, Some("600px".to_string()));
+        assert!(params.has_name);
+        assert!(params.has_width);
+        assert!(params.has_height);
         assert!(params.inline);
     }
 

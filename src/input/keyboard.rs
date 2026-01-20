@@ -3,6 +3,27 @@
 use super::{C1_CSI, C1_SS3, ESC, VTermKey, VTermModifier};
 use crate::vterm::VTerm;
 
+#[inline]
+fn write_u32_to_buf(buf: &mut [u8], mut n: u32) -> usize {
+    if n == 0 {
+        buf[0] = b'0';
+        return 1;
+    }
+    
+    let mut tmp = [0u8; 10];
+    let mut i = 0;
+    while n > 0 {
+        tmp[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        i += 1;
+    }
+    
+    for j in 0..i {
+        buf[j] = tmp[i - 1 - j];
+    }
+    i
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeycodeType {
     None,
@@ -203,8 +224,14 @@ impl VTerm {
 
         // ALT we can just prefix with ESC; anything else requires CSI u
         if needs_csiu && (modifier & !VTermModifier::ALT) != VTermModifier::NONE {
-            let data = format!("{};{}u", c, modifier.0 + 1);
-            self.push_output_sprintf_ctrl(C1_CSI, data.as_bytes());
+            let mut buf = [0u8; 16];
+            let mut pos = write_u32_to_buf(&mut buf, c);
+            buf[pos] = b';';
+            pos += 1;
+            pos += write_u32_to_buf(&mut buf[pos..], (modifier.0 + 1) as u32);
+            buf[pos] = b'u';
+            pos += 1;
+            self.push_output_sprintf_ctrl(C1_CSI, &buf[..pos]);
             return;
         }
 
@@ -260,8 +287,12 @@ impl VTerm {
                 if modifier == VTermModifier::SHIFT {
                     self.push_output_sprintf_ctrl(C1_CSI, b"Z");
                 } else if (modifier & VTermModifier::SHIFT) != VTermModifier::NONE {
-                    let data = format!("1;{}Z", modifier.0 + 1);
-                    self.push_output_sprintf_ctrl(C1_CSI, data.as_bytes());
+                    let mut buf = [0u8; 8];
+                    buf[0] = b'1';
+                    buf[1] = b';';
+                    let pos = 2 + write_u32_to_buf(&mut buf[2..], (modifier.0 + 1) as u32);
+                    buf[pos] = b'Z';
+                    self.push_output_sprintf_ctrl(C1_CSI, &buf[..pos + 1]);
                 } else {
                     self.handle_keycode_literal(k, modifier);
                 }
@@ -296,11 +327,18 @@ impl VTerm {
 
             KeycodeType::CsiNum => {
                 if modifier == VTermModifier::NONE {
-                    let data = format!("{}{}", k.csinum, k.literal as char);
-                    self.push_output_sprintf_ctrl(C1_CSI, data.as_bytes());
+                    let mut buf = [0u8; 8];
+                    let pos = write_u32_to_buf(&mut buf, k.csinum as u32);
+                    buf[pos] = k.literal;
+                    self.push_output_sprintf_ctrl(C1_CSI, &buf[..pos + 1]);
                 } else {
-                    let data = format!("{};{}{}", k.csinum, modifier.0 + 1, k.literal as char);
-                    self.push_output_sprintf_ctrl(C1_CSI, data.as_bytes());
+                    let mut buf = [0u8; 16];
+                    let mut pos = write_u32_to_buf(&mut buf, k.csinum as u32);
+                    buf[pos] = b';';
+                    pos += 1;
+                    pos += write_u32_to_buf(&mut buf[pos..], (modifier.0 + 1) as u32);
+                    buf[pos] = k.literal;
+                    self.push_output_sprintf_ctrl(C1_CSI, &buf[..pos + 1]);
                 }
             }
 
@@ -336,8 +374,13 @@ impl VTerm {
 
     fn handle_keycode_literal(&mut self, k: Keycode, modifier: VTermModifier) {
         if (modifier & (VTermModifier::SHIFT | VTermModifier::CTRL)) != VTermModifier::NONE {
-            let data = format!("{};{}u", k.literal, modifier.0 + 1);
-            self.push_output_sprintf_ctrl(C1_CSI, data.as_bytes());
+            let mut buf = [0u8; 12];
+            let mut pos = write_u32_to_buf(&mut buf, k.literal as u32);
+            buf[pos] = b';';
+            pos += 1;
+            pos += write_u32_to_buf(&mut buf[pos..], (modifier.0 + 1) as u32);
+            buf[pos] = b'u';
+            self.push_output_sprintf_ctrl(C1_CSI, &buf[..pos + 1]);
         } else if (modifier & VTermModifier::ALT) != VTermModifier::NONE {
             self.push_output_bytes(&[ESC, k.literal]);
         } else {
@@ -349,8 +392,12 @@ impl VTerm {
         if modifier == VTermModifier::NONE {
             self.push_output_sprintf_ctrl(C1_CSI, &[k.literal]);
         } else {
-            let data = format!("1;{}{}", modifier.0 + 1, k.literal as char);
-            self.push_output_sprintf_ctrl(C1_CSI, data.as_bytes());
+            let mut buf = [0u8; 8];
+            buf[0] = b'1';
+            buf[1] = b';';
+            let pos = 2 + write_u32_to_buf(&mut buf[2..], (modifier.0 + 1) as u32);
+            buf[pos] = k.literal;
+            self.push_output_sprintf_ctrl(C1_CSI, &buf[..pos + 1]);
         }
     }
 

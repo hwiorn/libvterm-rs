@@ -563,6 +563,41 @@ impl ScreenBuffer {
         self.cells[start..end].fill(template);
     }
 
+    #[inline]
+    fn copy_row_range(&mut self, dst_row: usize, src_row: usize, start_col: usize, end_col: usize) {
+        let dst_phys = self.row_indices[dst_row];
+        let src_phys = self.row_indices[src_row];
+        let dst_start = dst_phys * self.cols + start_col;
+        let src_start = src_phys * self.cols + start_col;
+        let len = end_col - start_col;
+        
+        if dst_phys == src_phys {
+            return;
+        }
+        
+        self.cells.copy_within(src_start..src_start + len, dst_start);
+    }
+
+    #[inline]
+    fn shift_row_left(&mut self, row: usize, start_col: usize, end_col: usize, n: usize) {
+        let phys_row = self.row_indices[row];
+        let row_start = phys_row * self.cols;
+        let src_start = row_start + start_col + n;
+        let dst_start = row_start + start_col;
+        let len = end_col - start_col - n;
+        self.cells.copy_within(src_start..src_start + len, dst_start);
+    }
+
+    #[inline]
+    fn shift_row_right(&mut self, row: usize, start_col: usize, end_col: usize, n: usize) {
+        let phys_row = self.row_indices[row];
+        let row_start = phys_row * self.cols;
+        let src_start = row_start + start_col;
+        let dst_start = row_start + start_col + n;
+        let len = end_col - start_col - n;
+        self.cells.copy_within(src_start..src_start + len, dst_start);
+    }
+
     fn resize(&mut self, new_rows: usize, new_cols: usize) {
         if new_rows == self.rows && new_cols == self.cols {
             return;
@@ -784,12 +819,9 @@ impl VTermScreen {
                         buffer.clear_row(row, &pen);
                     }
                 } else {
-                    // Partial width: copy cells within rows
+                    // Partial width: copy_within for each row
                     for row in start_row..(end_row - n) {
-                        for col in start_col..end_col {
-                            let src = buffer.get(row + n, col).clone();
-                            *buffer.get_mut(row, col) = src;
-                        }
+                        buffer.copy_row_range(row, row + n, start_col, end_col);
                     }
                     for row in (end_row - n)..end_row {
                         buffer.clear_row_range(row, start_col, end_col, &pen);
@@ -804,12 +836,9 @@ impl VTermScreen {
                         buffer.clear_row(row, &pen);
                     }
                 } else {
-                    // Partial width: copy cells within rows (reverse order)
+                    // Partial width: copy_within for each row (reverse order)
                     for row in ((start_row + n)..end_row).rev() {
-                        for col in start_col..end_col {
-                            let src = buffer.get(row - n, col).clone();
-                            *buffer.get_mut(row, col) = src;
-                        }
+                        buffer.copy_row_range(row, row - n, start_col, end_col);
                     }
                     for row in start_row..(start_row + n) {
                         buffer.clear_row_range(row, start_col, end_col, &pen);
@@ -817,23 +846,17 @@ impl VTermScreen {
                 }
             }
 
-            // Horizontal scroll (always cell-by-cell, but rare)
+            // Horizontal scroll using copy_within
             if rightward > 0 {
                 let n = rightward as usize;
                 for row in start_row..end_row {
-                    for col in start_col..(end_col - n) {
-                        let src = buffer.get(row, col + n).clone();
-                        *buffer.get_mut(row, col) = src;
-                    }
+                    buffer.shift_row_left(row, start_col, end_col, n);
                     buffer.clear_row_range(row, end_col - n, end_col, &pen);
                 }
             } else if rightward < 0 {
                 let n = (-rightward) as usize;
                 for row in start_row..end_row {
-                    for col in ((start_col + n)..end_col).rev() {
-                        let src = buffer.get(row, col - n).clone();
-                        *buffer.get_mut(row, col) = src;
-                    }
+                    buffer.shift_row_right(row, start_col, end_col, n);
                     buffer.clear_row_range(row, start_col, start_col + n, &pen);
                 }
             }

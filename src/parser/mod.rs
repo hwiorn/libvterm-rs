@@ -80,8 +80,11 @@ impl VTerm {
         let mut seq = [0u8; INTERMED_MAX + 1];
         let len = self.parser.intermedlen as usize;
 
-        for i in 0..len {
-            seq[i] = self.parser.intermed[i] as u8;
+        if len > 0 {
+            let src = unsafe {
+                std::slice::from_raw_parts(self.parser.intermed.as_ptr() as *const u8, len)
+            };
+            seq[..len].copy_from_slice(src);
         }
         seq[len] = command;
         let total_len = len + 1;

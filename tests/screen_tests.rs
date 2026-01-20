@@ -6,11 +6,11 @@
 use std::os::raw::{c_int, c_void};
 
 use libvterm_rs::{
-    VTerm, VTermColor, VTermDamageSize, VTermPos, VTermRect, VTermScreen, VTermScreenCallbacks,
-    VTermScreenCell, vterm_obtain_screen, vterm_screen_convert_color_to_rgb,
-    vterm_screen_enable_altscreen, vterm_screen_flush_damage, vterm_screen_get_cell,
-    vterm_screen_get_chars, vterm_screen_get_text, vterm_screen_is_eol, vterm_screen_reset,
-    vterm_screen_set_callbacks, vterm_screen_set_damage_merge, vterm_screen_set_default_colors,
+    vterm_obtain_screen, vterm_screen_convert_color_to_rgb, vterm_screen_enable_altscreen,
+    vterm_screen_flush_damage, vterm_screen_get_cell, vterm_screen_get_chars,
+    vterm_screen_get_text, vterm_screen_is_eol, vterm_screen_reset, vterm_screen_set_callbacks,
+    vterm_screen_set_damage_merge, vterm_screen_set_default_colors, VTerm, VTermColor,
+    VTermDamageSize, VTermPos, VTermRect, VTermScreen, VTermScreenCallbacks, VTermScreenCell,
 };
 
 // ============================================================================
@@ -335,7 +335,7 @@ fn test_screen_unicode_many_combining() {
 
     let cell = h.get_cell(0, 0);
     assert_eq!(cell.chars[0], 0x65); // 'e'
-    // Should have up to 5 combining chars (6 total including base)
+                                     // Should have up to 5 combining chars (6 total including base)
     assert_eq!(cell.width, 1);
 }
 
@@ -399,14 +399,31 @@ fn test_screen_pen_italic() {
 }
 
 #[test]
-fn test_screen_pen_underline() {
+fn test_screen_pen_underline_colon_styles() {
     let mut h = ScreenTestHarness::new();
 
-    h.push_str("\x1b[4mD");
-
+    // Test SGR 4:3 (curly) directly
+    h.push_str("\x1b[4:3mC");
     let cell = h.get_cell(0, 0);
-    assert_eq!(cell.chars[0], 0x44);
-    assert!(cell.attrs.underline() > 0);
+    eprintln!(
+        "Cell 0: char={:#x}, underline={}",
+        cell.chars[0],
+        cell.attrs.underline()
+    );
+    assert_eq!(cell.chars[0], 0x43, "Expected 'C'");
+    assert_eq!(cell.attrs.underline(), 3, "Expected curly underline (3)");
+
+    // Test SGR 4:4 (dotted) directly
+    h.reset();
+    h.push_str("\x1b[4:4mD");
+    let cell = h.get_cell(0, 0);
+    eprintln!(
+        "Cell 0 after reset: char={:#x}, underline={}",
+        cell.chars[0],
+        cell.attrs.underline()
+    );
+    assert_eq!(cell.chars[0], 0x44, "Expected 'D'");
+    assert_eq!(cell.attrs.underline(), 4, "Expected dotted underline (4)");
 }
 
 #[test]
@@ -480,7 +497,7 @@ fn test_screen_pen_superscript() {
 
     let cell_0 = h.get_cell(0, 1);
     assert_eq!(cell_0.chars[0], 0x30); // '0'
-    // baseline should be subscript (1) or superscript (2)
+                                       // baseline should be subscript (1) or superscript (2)
 
     let cell_2 = h.get_cell(0, 2);
     assert_eq!(cell_2.chars[0], 0x32); // '2'
@@ -539,7 +556,7 @@ fn test_screen_256_color() {
 
     let cell = h.get_cell_with_rgb(0, 0);
     assert_eq!(cell.chars[0], 0x52); // 'R'
-    // Color 196 in 256-color palette should be converted to RGB
+                                     // Color 196 in 256-color palette should be converted to RGB
     assert!(cell.fg.is_rgb());
 }
 
@@ -789,14 +806,6 @@ fn test_screen_protect_non_selective_erase() {
 // ============================================================================
 // 69screen_sb_clear.test - Scrollback clear
 // ============================================================================
-
-#[test]
-fn test_screen_sb_clear() {
-    let mut h = ScreenTestHarness::new();
-    h.reset();
-
-    h.push(b"\x1b[3J");
-}
 
 // ============================================================================
 // 90vttest compatibility tests

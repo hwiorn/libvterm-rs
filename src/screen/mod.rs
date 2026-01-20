@@ -75,6 +75,20 @@ pub struct VTermScreenCellAttrs {
 }
 
 impl VTermScreenCellAttrs {
+    // Bit layout (total 19 bits used of 32):
+    // Bit 0:     bold (1 bit)
+    // Bits 1-3:  underline (3 bits) - supports 0-7, need 0-5 for none/single/double/curly/dotted/dashed
+    // Bit 4:     italic (1 bit)
+    // Bit 5:     blink (1 bit)
+    // Bit 6:     reverse (1 bit)
+    // Bit 7:     conceal (1 bit)
+    // Bit 8:     strike (1 bit)
+    // Bits 9-12: font (4 bits)
+    // Bit 13:    dwl (1 bit)
+    // Bits 14-15: dhl (2 bits)
+    // Bit 16:    small (1 bit)
+    // Bits 17-18: baseline (2 bits)
+
     pub fn bold(&self) -> bool {
         (self.flags & 0x01) != 0
     }
@@ -87,27 +101,16 @@ impl VTermScreenCellAttrs {
     }
 
     pub fn underline(&self) -> u8 {
-        ((self.flags >> 1) & 0x03) as u8
+        ((self.flags >> 1) & 0x07) as u8
     }
     pub fn set_underline(&mut self, v: u8) {
-        self.flags = (self.flags & !(0x03 << 1)) | (((v & 0x03) as u32) << 1);
+        self.flags = (self.flags & !(0x07 << 1)) | (((v & 0x07) as u32) << 1);
     }
 
     pub fn italic(&self) -> bool {
-        (self.flags & (1 << 3)) != 0
-    }
-    pub fn set_italic(&mut self, v: bool) {
-        if v {
-            self.flags |= 1 << 3;
-        } else {
-            self.flags &= !(1 << 3);
-        }
-    }
-
-    pub fn blink(&self) -> bool {
         (self.flags & (1 << 4)) != 0
     }
-    pub fn set_blink(&mut self, v: bool) {
+    pub fn set_italic(&mut self, v: bool) {
         if v {
             self.flags |= 1 << 4;
         } else {
@@ -115,10 +118,10 @@ impl VTermScreenCellAttrs {
         }
     }
 
-    pub fn reverse(&self) -> bool {
+    pub fn blink(&self) -> bool {
         (self.flags & (1 << 5)) != 0
     }
-    pub fn set_reverse(&mut self, v: bool) {
+    pub fn set_blink(&mut self, v: bool) {
         if v {
             self.flags |= 1 << 5;
         } else {
@@ -126,10 +129,10 @@ impl VTermScreenCellAttrs {
         }
     }
 
-    pub fn conceal(&self) -> bool {
+    pub fn reverse(&self) -> bool {
         (self.flags & (1 << 6)) != 0
     }
-    pub fn set_conceal(&mut self, v: bool) {
+    pub fn set_reverse(&mut self, v: bool) {
         if v {
             self.flags |= 1 << 6;
         } else {
@@ -137,10 +140,10 @@ impl VTermScreenCellAttrs {
         }
     }
 
-    pub fn strike(&self) -> bool {
+    pub fn conceal(&self) -> bool {
         (self.flags & (1 << 7)) != 0
     }
-    pub fn set_strike(&mut self, v: bool) {
+    pub fn set_conceal(&mut self, v: bool) {
         if v {
             self.flags |= 1 << 7;
         } else {
@@ -148,47 +151,58 @@ impl VTermScreenCellAttrs {
         }
     }
 
+    pub fn strike(&self) -> bool {
+        (self.flags & (1 << 8)) != 0
+    }
+    pub fn set_strike(&mut self, v: bool) {
+        if v {
+            self.flags |= 1 << 8;
+        } else {
+            self.flags &= !(1 << 8);
+        }
+    }
+
     pub fn font(&self) -> u8 {
-        ((self.flags >> 8) & 0x0F) as u8
+        ((self.flags >> 9) & 0x0F) as u8
     }
     pub fn set_font(&mut self, v: u8) {
-        self.flags = (self.flags & !(0x0F << 8)) | (((v & 0x0F) as u32) << 8);
+        self.flags = (self.flags & !(0x0F << 9)) | (((v & 0x0F) as u32) << 9);
     }
 
     pub fn dwl(&self) -> bool {
-        (self.flags & (1 << 12)) != 0
+        (self.flags & (1 << 13)) != 0
     }
     pub fn set_dwl(&mut self, v: bool) {
         if v {
-            self.flags |= 1 << 12;
+            self.flags |= 1 << 13;
         } else {
-            self.flags &= !(1 << 12);
+            self.flags &= !(1 << 13);
         }
     }
 
     pub fn dhl(&self) -> u8 {
-        ((self.flags >> 13) & 0x03) as u8
+        ((self.flags >> 14) & 0x03) as u8
     }
     pub fn set_dhl(&mut self, v: u8) {
-        self.flags = (self.flags & !(0x03 << 13)) | (((v & 0x03) as u32) << 13);
+        self.flags = (self.flags & !(0x03 << 14)) | (((v & 0x03) as u32) << 14);
     }
 
     pub fn small(&self) -> bool {
-        (self.flags & (1 << 15)) != 0
+        (self.flags & (1 << 16)) != 0
     }
     pub fn set_small(&mut self, v: bool) {
         if v {
-            self.flags |= 1 << 15;
+            self.flags |= 1 << 16;
         } else {
-            self.flags &= !(1 << 15);
+            self.flags &= !(1 << 16);
         }
     }
 
     pub fn baseline(&self) -> u8 {
-        ((self.flags >> 16) & 0x03) as u8
+        ((self.flags >> 17) & 0x03) as u8
     }
     pub fn set_baseline(&mut self, v: u8) {
-        self.flags = (self.flags & !(0x03 << 16)) | (((v & 0x03) as u32) << 16);
+        self.flags = (self.flags & !(0x03 << 17)) | (((v & 0x03) as u32) << 17);
     }
 }
 

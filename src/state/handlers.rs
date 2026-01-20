@@ -1432,8 +1432,17 @@ impl VTermState {
                     self.setpenattr_bool(crate::pen::VTermAttr::Italic, true);
                 }
                 4 => {
-                    self.pen.underline = 1;
-                    self.setpenattr_int(crate::pen::VTermAttr::Underline, 1);
+                    // SGR 4:X (colon sub-param): 0=none, 1=single, 2=double, 3=curly, 4=dotted, 5=dashed
+                    let has_subparam =
+                        (args[i] as u32 & crate::vterm::CSI_ARG_FLAG_MORE) != 0 && i + 1 < args.len();
+                    let style = if has_subparam {
+                        i += 1;
+                        csi_arg(args[i]) as u32
+                    } else {
+                        1
+                    };
+                    self.pen.underline = style;
+                    self.setpenattr_int(crate::pen::VTermAttr::Underline, style as c_int);
                 }
                 5 | 6 => {
                     self.pen.blink = true;
@@ -1921,6 +1930,36 @@ mod tests {
         // No underline
         state.on_csi(b"", &[24], 1, b"", b'm');
         assert_eq!(state.pen.underline, 0);
+    }
+
+    #[test]
+    fn test_sgr_underline_colon_subparam() {
+        use crate::vterm::CSI_ARG_FLAG_MORE;
+        let mut state = VTermState::new(std::ptr::null_mut(), 24, 80);
+
+        // SGR 4:0 = no underline
+        state.on_csi(b"", &[4 | CSI_ARG_FLAG_MORE as i64, 0], 2, b"", b'm');
+        assert_eq!(state.pen.underline, 0);
+
+        // SGR 4:1 = single underline
+        state.on_csi(b"", &[4 | CSI_ARG_FLAG_MORE as i64, 1], 2, b"", b'm');
+        assert_eq!(state.pen.underline, 1);
+
+        // SGR 4:2 = double underline
+        state.on_csi(b"", &[4 | CSI_ARG_FLAG_MORE as i64, 2], 2, b"", b'm');
+        assert_eq!(state.pen.underline, 2);
+
+        // SGR 4:3 = curly underline
+        state.on_csi(b"", &[4 | CSI_ARG_FLAG_MORE as i64, 3], 2, b"", b'm');
+        assert_eq!(state.pen.underline, 3);
+
+        // SGR 4:4 = dotted underline
+        state.on_csi(b"", &[4 | CSI_ARG_FLAG_MORE as i64, 4], 2, b"", b'm');
+        assert_eq!(state.pen.underline, 4);
+
+        // SGR 4:5 = dashed underline
+        state.on_csi(b"", &[4 | CSI_ARG_FLAG_MORE as i64, 5], 2, b"", b'm');
+        assert_eq!(state.pen.underline, 5);
     }
 
     #[test]

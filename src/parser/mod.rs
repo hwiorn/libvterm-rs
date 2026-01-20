@@ -13,7 +13,7 @@ use std::os::raw::{c_char, c_int};
 
 use crate::types::VTermStringFragment;
 use crate::vterm::{
-    CSI_ARG_FLAG_MORE, CSI_ARG_MISSING, CSI_LEADER_MAX, INTERMED_MAX, VTerm, VTermParserState,
+    VTerm, VTermParserState, CSI_ARG_FLAG_MORE, CSI_ARG_MISSING, CSI_LEADER_MAX, INTERMED_MAX,
 };
 
 // C1 control codes
@@ -26,11 +26,13 @@ const C1_PM: u8 = 0x9e;
 const C1_APC: u8 = 0x9f;
 
 #[inline]
+#[inline(always)]
 fn is_intermed(c: u8) -> bool {
     c >= 0x20 && c <= 0x2f
 }
 
 impl VTerm {
+    #[inline]
     fn do_control(&mut self, control: u8) {
         let parser = &self.parser;
         if let Some(callbacks) = unsafe { parser.callbacks.as_ref() } {
@@ -44,6 +46,7 @@ impl VTerm {
         }
     }
 
+    #[inline]
     fn do_csi(&mut self, command: u8) {
         let parser = &self.parser;
         if let Some(callbacks) = unsafe { parser.callbacks.as_ref() } {
@@ -72,6 +75,7 @@ impl VTerm {
         }
     }
 
+    #[inline]
     fn do_escape(&mut self, command: u8) {
         let mut seq = [0u8; INTERMED_MAX + 1];
         let len = self.parser.intermedlen as usize;
@@ -92,6 +96,7 @@ impl VTerm {
         }
     }
 
+    #[inline]
     fn string_fragment(&mut self, str_ptr: *const u8, len: usize, final_: bool) {
         let frag = VTermStringFragment {
             str_: str_ptr as *const c_char,

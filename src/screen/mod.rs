@@ -343,6 +343,7 @@ impl VTermScreen {
     }
 
     /// Get a cell from the current buffer
+    #[inline]
     fn get_cell_internal(&self, row: c_int, col: c_int) -> Option<&ScreenCell> {
         if row < 0 || row >= self.rows || col < 0 || col >= self.cols {
             return None;
@@ -353,6 +354,7 @@ impl VTermScreen {
     }
 
     /// Get a mutable cell from the current buffer
+    #[inline]
     fn get_cell_internal_mut(&mut self, row: c_int, col: c_int) -> Option<&mut ScreenCell> {
         if row < 0 || row >= self.rows || col < 0 || col >= self.cols {
             return None;
@@ -372,6 +374,7 @@ impl VTermScreen {
     }
 
     /// Damage a rectangle
+    #[inline]
     fn damage_rect(&mut self, rect: VTermRect) {
         let emit = match self.damage_merge {
             VTermDamageSize::Cell => Some(rect),
@@ -571,6 +574,7 @@ impl VTermScreen {
     }
 
     /// Get a cell (public API)
+    #[inline]
     pub fn get_cell(&self, pos: VTermPos, cell: &mut VTermScreenCell) -> bool {
         let internal = match self.get_cell_internal(pos.row, pos.col) {
             Some(c) => c,
@@ -741,6 +745,7 @@ impl VTermScreen {
         }
     }
 
+    #[inline]
     pub fn putglyph(&mut self, info: &crate::state::VTermGlyphInfo, pos: VTermPos) -> bool {
         let pen = self.pen;
         let width = info.width;

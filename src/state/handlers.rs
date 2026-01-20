@@ -64,6 +64,7 @@ impl VTermState {
     // ========================================================================
 
     /// Check if cursor is within the scroll region
+    #[inline]
     pub fn is_cursor_in_scrollregion(&self) -> bool {
         if self.pos.row < self.scrollregion_top || self.pos.row >= self.scrollregion_bottom() {
             return false;
@@ -130,6 +131,7 @@ impl VTermState {
     }
 
     /// Perform a linefeed operation
+    #[inline]
     pub fn linefeed(&mut self) {
         if self.pos.row == self.scrollregion_bottom() - 1 {
             let rect = VTermRect {
@@ -347,8 +349,11 @@ impl VTermState {
                             self.combine_chars[slot + 1] = 0;
                         }
                         // Re-output the glyph with the combining character
-                        let chars: Vec<u32> = self.combine_chars.clone();
-                        self.putglyph(&chars, self.combine_width, self.combine_pos);
+                        // Use stack array to avoid heap allocation
+                        let mut chars = [0u32; 16];
+                        let len = self.combine_chars.len().min(16);
+                        chars[..len].copy_from_slice(&self.combine_chars[..len]);
+                        self.putglyph(&chars[..len], self.combine_width, self.combine_pos);
                     }
                 }
                 continue;
@@ -401,6 +406,7 @@ impl VTermState {
         eaten
     }
 
+    #[inline]
     pub fn putglyph(&mut self, chars: &[u32], width: c_int, pos: VTermPos) {
         let dwl = self.lineinfos[self.lineinfo_idx]
             .as_ref()
@@ -1045,9 +1051,15 @@ impl VTermState {
                 let row_width = self.this_row_width();
                 let target_col = (self.pos.col + count as c_int).min(row_width);
 
+                // Copy to stack array once before loop to avoid repeated heap allocations
+                let mut chars = [0u32; 16];
+                let len = self.combine_chars.len().min(16);
+                chars[..len].copy_from_slice(&self.combine_chars[..len]);
+                let width = self.combine_width;
+
                 while self.pos.col < target_col {
-                    self.putglyph(&self.combine_chars.clone(), self.combine_width, self.pos);
-                    self.pos.col += self.combine_width;
+                    self.putglyph(&chars[..len], width, self.pos);
+                    self.pos.col += width;
                 }
 
                 if self.pos.col + self.combine_width >= row_width && self.mode.autowrap {

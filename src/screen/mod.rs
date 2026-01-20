@@ -284,6 +284,144 @@ pub struct VTermScreenCallbacks {
 }
 
 // ============================================================================
+// ScreenBuffer - Row pointer array for O(1) scroll
+// ============================================================================
+
+/// Screen buffer with row indirection for O(1) vertical scrolling.
+/// 
+/// Instead of storing cells in a flat Vec and copying on scroll,
+/// we store row indices that can be rotated in O(rows) time.
+/// Cell access is O(1) with no modulo operation.
+struct ScreenBuffer {
+    /// Actual cell storage (rows * cols)
+    cells: Vec<ScreenCell>,
+    /// Row indirection: row_indices[logical_row] = physical_row
+    row_indices: Vec<usize>,
+    /// Number of rows
+    rows: usize,
+    /// Number of columns
+    cols: usize,
+}
+
+impl ScreenBuffer {
+    fn new(rows: usize, cols: usize) -> Self {
+        let cells = vec![ScreenCell::default(); rows * cols];
+        let row_indices: Vec<usize> = (0..rows).collect();
+        Self {
+            cells,
+            row_indices,
+            rows,
+            cols,
+        }
+    }
+
+    /// Get cell at logical (row, col) - O(1)
+    #[inline(always)]
+    fn get(&self, row: usize, col: usize) -> &ScreenCell {
+        debug_assert!(row < self.rows && col < self.cols);
+        let phys_row = unsafe { *self.row_indices.get_unchecked(row) };
+        unsafe { self.cells.get_unchecked(phys_row * self.cols + col) }
+    }
+
+    /// Get mutable cell at logical (row, col) - O(1)
+    #[inline(always)]
+    fn get_mut(&mut self, row: usize, col: usize) -> &mut ScreenCell {
+        debug_assert!(row < self.rows && col < self.cols);
+        let phys_row = unsafe { *self.row_indices.get_unchecked(row) };
+        unsafe { self.cells.get_unchecked_mut(phys_row * self.cols + col) }
+    }
+
+    /// Get row slice for bulk operations - O(1)
+    #[inline(always)]
+    fn get_row(&self, row: usize) -> &[ScreenCell] {
+        debug_assert!(row < self.rows);
+        let phys_row = unsafe { *self.row_indices.get_unchecked(row) };
+        let start = phys_row * self.cols;
+        unsafe { self.cells.get_unchecked(start..start + self.cols) }
+    }
+
+    /// Get mutable row slice - O(1)
+    #[inline(always)]
+    fn get_row_mut(&mut self, row: usize) -> &mut [ScreenCell] {
+        debug_assert!(row < self.rows);
+        let phys_row = unsafe { *self.row_indices.get_unchecked(row) };
+        let start = phys_row * self.cols;
+        unsafe { self.cells.get_unchecked_mut(start..start + self.cols) }
+    }
+
+    /// Scroll up by n rows within [start_row, end_row) - O(rows) pointer rotation
+    /// Content moves up, new blank rows appear at bottom
+    #[inline]
+    fn scroll_up(&mut self, start_row: usize, end_row: usize, n: usize) {
+        if n == 0 || start_row >= end_row || n >= end_row - start_row {
+            return;
+        }
+        // Rotate row indices: [0,1,2,3,4] scroll_up(1) -> [1,2,3,4,0]
+        self.row_indices[start_row..end_row].rotate_left(n);
+    }
+
+    /// Scroll down by n rows within [start_row, end_row) - O(rows) pointer rotation
+    /// Content moves down, new blank rows appear at top
+    #[inline]
+    fn scroll_down(&mut self, start_row: usize, end_row: usize, n: usize) {
+        if n == 0 || start_row >= end_row || n >= end_row - start_row {
+            return;
+        }
+        // Rotate row indices: [0,1,2,3,4] scroll_down(1) -> [4,0,1,2,3]
+        self.row_indices[start_row..end_row].rotate_right(n);
+    }
+
+    /// Clear a row (fill with default cells)
+    #[inline]
+    fn clear_row(&mut self, row: usize, pen: &ScreenPen) {
+        let row_slice = self.get_row_mut(row);
+        for cell in row_slice.iter_mut() {
+            cell.chars[0] = 0;
+            cell.pen = *pen;
+        }
+    }
+
+    /// Clear cells in a row range [start_col, end_col)
+    #[inline]
+    fn clear_row_range(&mut self, row: usize, start_col: usize, end_col: usize, pen: &ScreenPen) {
+        let phys_row = self.row_indices[row];
+        let start = phys_row * self.cols + start_col;
+        let end = phys_row * self.cols + end_col;
+        for cell in &mut self.cells[start..end] {
+            cell.chars[0] = 0;
+            cell.pen = *pen;
+        }
+    }
+
+    /// Resize buffer, preserving content where possible
+    fn resize(&mut self, new_rows: usize, new_cols: usize) {
+        if new_rows == self.rows && new_cols == self.cols {
+            return;
+        }
+
+        let mut new_cells = vec![ScreenCell::default(); new_rows * new_cols];
+        let copy_rows = self.rows.min(new_rows);
+        let copy_cols = self.cols.min(new_cols);
+
+        // Copy existing content using logical row order
+        for logical_row in 0..copy_rows {
+            let old_phys_row = self.row_indices[logical_row];
+            let old_start = old_phys_row * self.cols;
+            let new_start = logical_row * new_cols;
+            
+            for col in 0..copy_cols {
+                new_cells[new_start + col] = self.cells[old_start + col].clone();
+            }
+        }
+
+        self.cells = new_cells;
+        self.row_indices = (0..new_rows).collect();
+        self.rows = new_rows;
+        self.cols = new_cols;
+    }
+}
+
+// ============================================================================
 // VTermScreen
 // ============================================================================
 
@@ -307,7 +445,8 @@ pub struct VTermScreen {
     global_reverse: bool,
     reflow: bool,
 
-    buffers: [Option<Vec<ScreenCell>>; 2],
+    /// Screen buffers with row indirection (primary and altscreen)
+    buffers: [Option<ScreenBuffer>; 2],
     buffer_idx: usize,
 
     sb_buffer: Vec<VTermScreenCell>,
@@ -316,10 +455,8 @@ pub struct VTermScreen {
 }
 
 impl VTermScreen {
-    /// Create a new screen
     pub fn new(vt: *mut VTerm, state: *mut VTermState, rows: c_int, cols: c_int) -> Self {
-        let buffer_size = (rows * cols) as usize;
-        let primary_buffer = vec![ScreenCell::default(); buffer_size];
+        let primary_buffer = ScreenBuffer::new(rows as usize, cols as usize);
 
         Self {
             vt,
@@ -342,29 +479,27 @@ impl VTermScreen {
         }
     }
 
-    /// Get a cell from the current buffer
-    #[inline]
+    #[inline(always)]
     fn get_cell_internal(&self, row: c_int, col: c_int) -> Option<&ScreenCell> {
         if row < 0 || row >= self.rows || col < 0 || col >= self.cols {
             return None;
         }
         self.buffers[self.buffer_idx]
             .as_ref()
-            .and_then(|buf| buf.get((row * self.cols + col) as usize))
+            .map(|buf| buf.get(row as usize, col as usize))
     }
 
-    /// Get a mutable cell from the current buffer
-    #[inline]
+    #[inline(always)]
     fn get_cell_internal_mut(&mut self, row: c_int, col: c_int) -> Option<&mut ScreenCell> {
         if row < 0 || row >= self.rows || col < 0 || col >= self.cols {
             return None;
         }
-        let idx = (row * self.cols + col) as usize;
         self.buffers[self.buffer_idx]
             .as_mut()
-            .and_then(|buf| buf.get_mut(idx))
+            .map(|buf| buf.get_mut(row as usize, col as usize))
     }
 
+    #[inline]
     fn clear_cell(&mut self, row: c_int, col: c_int) {
         let pen = self.pen;
         if let Some(cell) = self.get_cell_internal_mut(row, col) {
@@ -461,82 +596,79 @@ impl VTermScreen {
         }
     }
 
-    /// Internal scroll rect implementation
     fn scroll_rect_internal(&mut self, rect: VTermRect, downward: c_int, rightward: c_int) {
         if downward == 0 && rightward == 0 {
             return;
         }
 
-        let cols = rect.end_col - rect.start_col;
+        let start_row = rect.start_row as usize;
+        let end_row = rect.end_row as usize;
+        let start_col = rect.start_col as usize;
+        let end_col = rect.end_col as usize;
+        let is_full_width = start_col == 0 && end_col == self.cols as usize;
+        let pen = self.pen;
 
-        if downward > 0 {
-            // Scroll up
-            for row in rect.start_row..(rect.end_row - downward) {
-                for col in rect.start_col..rect.end_col {
-                    if let (Some(src), Some(dst)) = (
-                        self.get_cell_internal(row + downward, col).cloned(),
-                        self.get_cell_internal_mut(row, col),
-                    ) {
-                        *dst = src;
+        if let Some(buffer) = self.buffers[self.buffer_idx].as_mut() {
+            if downward > 0 {
+                let n = downward as usize;
+                if is_full_width {
+                    // O(rows) row pointer rotation for full-width scroll
+                    buffer.scroll_up(start_row, end_row, n);
+                    for row in (end_row - n)..end_row {
+                        buffer.clear_row(row, &pen);
+                    }
+                } else {
+                    // Partial width: copy cells within rows
+                    for row in start_row..(end_row - n) {
+                        for col in start_col..end_col {
+                            let src = buffer.get(row + n, col).clone();
+                            *buffer.get_mut(row, col) = src;
+                        }
+                    }
+                    for row in (end_row - n)..end_row {
+                        buffer.clear_row_range(row, start_col, end_col, &pen);
+                    }
+                }
+            } else if downward < 0 {
+                let n = (-downward) as usize;
+                if is_full_width {
+                    // O(rows) row pointer rotation for full-width scroll
+                    buffer.scroll_down(start_row, end_row, n);
+                    for row in start_row..(start_row + n) {
+                        buffer.clear_row(row, &pen);
+                    }
+                } else {
+                    // Partial width: copy cells within rows (reverse order)
+                    for row in ((start_row + n)..end_row).rev() {
+                        for col in start_col..end_col {
+                            let src = buffer.get(row - n, col).clone();
+                            *buffer.get_mut(row, col) = src;
+                        }
+                    }
+                    for row in start_row..(start_row + n) {
+                        buffer.clear_row_range(row, start_col, end_col, &pen);
                     }
                 }
             }
-            // Clear new lines at bottom
-            for row in (rect.end_row - downward)..rect.end_row {
-                for col in rect.start_col..rect.end_col {
-                    self.clear_cell(row, col);
-                }
-            }
-        } else if downward < 0 {
-            // Scroll down
-            for row in ((rect.start_row - downward)..rect.end_row).rev() {
-                for col in rect.start_col..rect.end_col {
-                    if let (Some(src), Some(dst)) = (
-                        self.get_cell_internal(row + downward, col).cloned(),
-                        self.get_cell_internal_mut(row, col),
-                    ) {
-                        *dst = src;
-                    }
-                }
-            }
-            // Clear new lines at top
-            for row in rect.start_row..(rect.start_row - downward) {
-                for col in rect.start_col..rect.end_col {
-                    self.clear_cell(row, col);
-                }
-            }
-        }
 
-        if rightward > 0 {
-            // Scroll left (shift content left, clear right)
-            for row in rect.start_row..rect.end_row {
-                for col in rect.start_col..(rect.end_col - rightward) {
-                    if let (Some(src), Some(dst)) = (
-                        self.get_cell_internal(row, col + rightward).cloned(),
-                        self.get_cell_internal_mut(row, col),
-                    ) {
-                        *dst = src;
+            // Horizontal scroll (always cell-by-cell, but rare)
+            if rightward > 0 {
+                let n = rightward as usize;
+                for row in start_row..end_row {
+                    for col in start_col..(end_col - n) {
+                        let src = buffer.get(row, col + n).clone();
+                        *buffer.get_mut(row, col) = src;
                     }
+                    buffer.clear_row_range(row, end_col - n, end_col, &pen);
                 }
-                // Clear new cells at right
-                for col in (rect.end_col - rightward)..rect.end_col {
-                    self.clear_cell(row, col);
-                }
-            }
-        } else if rightward < 0 {
-            // Scroll right (shift content right, clear left)
-            for row in rect.start_row..rect.end_row {
-                for col in ((rect.start_col - rightward)..rect.end_col).rev() {
-                    if let (Some(src), Some(dst)) = (
-                        self.get_cell_internal(row, col + rightward).cloned(),
-                        self.get_cell_internal_mut(row, col),
-                    ) {
-                        *dst = src;
+            } else if rightward < 0 {
+                let n = (-rightward) as usize;
+                for row in start_row..end_row {
+                    for col in ((start_col + n)..end_col).rev() {
+                        let src = buffer.get(row, col - n).clone();
+                        *buffer.get_mut(row, col) = src;
                     }
-                }
-                // Clear new cells at left
-                for col in rect.start_col..(rect.start_col - rightward) {
-                    self.clear_cell(row, col);
+                    buffer.clear_row_range(row, start_col, start_col + n, &pen);
                 }
             }
         }
@@ -555,11 +687,10 @@ impl VTermScreen {
         self.flush_damage();
     }
 
-    /// Enable/disable altscreen buffer allocation (does NOT switch to altscreen)
     pub fn enable_altscreen(&mut self, enable: bool) {
         if enable && self.buffers[BUFIDX_ALTSCREEN].is_none() {
-            let buffer_size = (self.rows * self.cols) as usize;
-            self.buffers[BUFIDX_ALTSCREEN] = Some(vec![ScreenCell::default(); buffer_size]);
+            self.buffers[BUFIDX_ALTSCREEN] =
+                Some(ScreenBuffer::new(self.rows as usize, self.cols as usize));
         }
     }
 
@@ -968,52 +1099,17 @@ impl VTermScreen {
         false
     }
 
-    /// Handle resize callback from state layer
     pub fn resize_internal(&mut self, new_rows: c_int, new_cols: c_int) -> bool {
-        let old_rows = self.rows;
-        let old_cols = self.cols;
-
-        if new_rows == old_rows && new_cols == old_cols {
+        if new_rows == self.rows && new_cols == self.cols {
             return true;
         }
 
-        // Resize primary buffer
-        let new_size = (new_rows * new_cols) as usize;
-        let mut new_buffer = vec![ScreenCell::default(); new_size];
-
-        // Copy existing content
-        if let Some(ref old_buffer) = self.buffers[BUFIDX_PRIMARY] {
-            let copy_rows = old_rows.min(new_rows);
-            let copy_cols = old_cols.min(new_cols);
-            for row in 0..copy_rows {
-                for col in 0..copy_cols {
-                    let old_idx = (row * old_cols + col) as usize;
-                    let new_idx = (row * new_cols + col) as usize;
-                    if old_idx < old_buffer.len() && new_idx < new_buffer.len() {
-                        new_buffer[new_idx] = old_buffer[old_idx].clone();
-                    }
-                }
-            }
+        if let Some(ref mut buffer) = self.buffers[BUFIDX_PRIMARY] {
+            buffer.resize(new_rows as usize, new_cols as usize);
         }
-        self.buffers[BUFIDX_PRIMARY] = Some(new_buffer);
 
-        // Resize altscreen if it exists
-        if self.buffers[BUFIDX_ALTSCREEN].is_some() {
-            let mut new_alt = vec![ScreenCell::default(); new_size];
-            if let Some(ref old_alt) = self.buffers[BUFIDX_ALTSCREEN] {
-                let copy_rows = old_rows.min(new_rows);
-                let copy_cols = old_cols.min(new_cols);
-                for row in 0..copy_rows {
-                    for col in 0..copy_cols {
-                        let old_idx = (row * old_cols + col) as usize;
-                        let new_idx = (row * new_cols + col) as usize;
-                        if old_idx < old_alt.len() && new_idx < new_alt.len() {
-                            new_alt[new_idx] = old_alt[old_idx].clone();
-                        }
-                    }
-                }
-            }
-            self.buffers[BUFIDX_ALTSCREEN] = Some(new_alt);
+        if let Some(ref mut buffer) = self.buffers[BUFIDX_ALTSCREEN] {
+            buffer.resize(new_rows as usize, new_cols as usize);
         }
 
         self.rows = new_rows;
@@ -1517,5 +1613,81 @@ mod tests {
             );
             assert_eq!(vterm_screen_is_eol(ptr::null(), VTermPos::default()), 0);
         }
+    }
+
+    #[test]
+    fn test_screen_buffer_scroll_up() {
+        let mut buffer = ScreenBuffer::new(5, 10);
+        
+        // Write distinct values to each row
+        for row in 0..5 {
+            buffer.get_mut(row, 0).chars[0] = (row as u32) + 'A' as u32;
+        }
+        
+        // Verify initial state: A, B, C, D, E
+        assert_eq!(buffer.get(0, 0).chars[0], 'A' as u32);
+        assert_eq!(buffer.get(4, 0).chars[0], 'E' as u32);
+        
+        // Scroll up by 2: B, C, D, E, A (A gets rotated to bottom)
+        buffer.scroll_up(0, 5, 2);
+        
+        assert_eq!(buffer.get(0, 0).chars[0], 'C' as u32);
+        assert_eq!(buffer.get(1, 0).chars[0], 'D' as u32);
+        assert_eq!(buffer.get(2, 0).chars[0], 'E' as u32);
+        // Rows 3,4 now point to old rows 0,1 (A, B) - would be cleared in real use
+        assert_eq!(buffer.get(3, 0).chars[0], 'A' as u32);
+        assert_eq!(buffer.get(4, 0).chars[0], 'B' as u32);
+    }
+
+    #[test]
+    fn test_screen_buffer_scroll_down() {
+        let mut buffer = ScreenBuffer::new(5, 10);
+        
+        for row in 0..5 {
+            buffer.get_mut(row, 0).chars[0] = (row as u32) + 'A' as u32;
+        }
+        
+        // Scroll down by 1: E, A, B, C, D
+        buffer.scroll_down(0, 5, 1);
+        
+        assert_eq!(buffer.get(0, 0).chars[0], 'E' as u32);
+        assert_eq!(buffer.get(1, 0).chars[0], 'A' as u32);
+        assert_eq!(buffer.get(4, 0).chars[0], 'D' as u32);
+    }
+
+    #[test]
+    fn test_screen_buffer_partial_scroll() {
+        let mut buffer = ScreenBuffer::new(5, 10);
+        
+        for row in 0..5 {
+            buffer.get_mut(row, 0).chars[0] = (row as u32) + 'A' as u32;
+        }
+        
+        // Scroll only rows 1-4 up by 1: A, C, D, E, B
+        buffer.scroll_up(1, 4, 1);
+        
+        assert_eq!(buffer.get(0, 0).chars[0], 'A' as u32); // unchanged
+        assert_eq!(buffer.get(1, 0).chars[0], 'C' as u32);
+        assert_eq!(buffer.get(2, 0).chars[0], 'D' as u32);
+        assert_eq!(buffer.get(3, 0).chars[0], 'B' as u32); // rotated
+        assert_eq!(buffer.get(4, 0).chars[0], 'E' as u32); // unchanged
+    }
+
+    #[test]
+    fn test_screen_buffer_resize() {
+        let mut buffer = ScreenBuffer::new(3, 4);
+        
+        buffer.get_mut(0, 0).chars[0] = 'X' as u32;
+        buffer.get_mut(2, 3).chars[0] = 'Y' as u32;
+        
+        buffer.resize(5, 6);
+        
+        assert_eq!(buffer.rows, 5);
+        assert_eq!(buffer.cols, 6);
+        assert_eq!(buffer.get(0, 0).chars[0], 'X' as u32);
+        // (2,3) should be preserved
+        assert_eq!(buffer.get(2, 3).chars[0], 'Y' as u32);
+        // New cells should be default
+        assert_eq!(buffer.get(4, 5).chars[0], 0);
     }
 }

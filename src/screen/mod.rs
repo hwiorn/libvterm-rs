@@ -234,27 +234,181 @@ impl Default for VTermScreenCell {
 }
 
 // ============================================================================
-// Internal Screen Pen
+// Internal Screen Pen - Optimized with bitfield packing
 // ============================================================================
 
-/// Internal pen state for screen cells
+/// Packed pen attributes in a single u32 for cache efficiency.
+/// 
+/// Bit layout (19 bits used):
+/// - Bits 0:     bold (1 bit)
+/// - Bits 1-3:   underline (3 bits, 0-5)
+/// - Bit 4:      italic (1 bit)
+/// - Bit 5:      blink (1 bit)
+/// - Bit 6:      reverse (1 bit)
+/// - Bit 7:      conceal (1 bit)
+/// - Bit 8:      strike (1 bit)
+/// - Bits 9-12:  font (4 bits, 0-15)
+/// - Bit 13:     small (1 bit)
+/// - Bits 14-15: baseline (2 bits, 0-3)
+/// - Bit 16:     protected_cell (1 bit)
+/// - Bit 17:     dwl (1 bit)
+/// - Bits 18-19: dhl (2 bits, 0-3)
 #[derive(Debug, Clone, Copy, Default)]
 struct ScreenPen {
     fg: VTermColor,
     bg: VTermColor,
-    bold: bool,
-    underline: u8,
-    italic: bool,
-    blink: bool,
-    reverse: bool,
-    conceal: bool,
-    strike: bool,
-    font: u8,
-    small: bool,
-    baseline: u8,
-    protected_cell: bool,
-    dwl: bool,
-    dhl: u8,
+    attrs: u32,
+}
+
+impl ScreenPen {
+    // Attribute bit positions and masks
+    const BOLD_BIT: u32 = 0;
+    const UNDERLINE_SHIFT: u32 = 1;
+    const UNDERLINE_MASK: u32 = 0x07;
+    const ITALIC_BIT: u32 = 4;
+    const BLINK_BIT: u32 = 5;
+    const REVERSE_BIT: u32 = 6;
+    const CONCEAL_BIT: u32 = 7;
+    const STRIKE_BIT: u32 = 8;
+    const FONT_SHIFT: u32 = 9;
+    const FONT_MASK: u32 = 0x0F;
+    const SMALL_BIT: u32 = 13;
+    const BASELINE_SHIFT: u32 = 14;
+    const BASELINE_MASK: u32 = 0x03;
+    const PROTECTED_BIT: u32 = 16;
+    const DWL_BIT: u32 = 17;
+    const DHL_SHIFT: u32 = 18;
+    const DHL_MASK: u32 = 0x03;
+
+    #[inline(always)]
+    fn bold(&self) -> bool {
+        (self.attrs & (1 << Self::BOLD_BIT)) != 0
+    }
+    #[inline(always)]
+    fn set_bold(&mut self, v: bool) {
+        if v { self.attrs |= 1 << Self::BOLD_BIT; } 
+        else { self.attrs &= !(1 << Self::BOLD_BIT); }
+    }
+
+    #[inline(always)]
+    fn underline(&self) -> u8 {
+        ((self.attrs >> Self::UNDERLINE_SHIFT) & Self::UNDERLINE_MASK) as u8
+    }
+    #[inline(always)]
+    fn set_underline(&mut self, v: u8) {
+        self.attrs = (self.attrs & !(Self::UNDERLINE_MASK << Self::UNDERLINE_SHIFT)) 
+            | (((v as u32) & Self::UNDERLINE_MASK) << Self::UNDERLINE_SHIFT);
+    }
+
+    #[inline(always)]
+    fn italic(&self) -> bool {
+        (self.attrs & (1 << Self::ITALIC_BIT)) != 0
+    }
+    #[inline(always)]
+    fn set_italic(&mut self, v: bool) {
+        if v { self.attrs |= 1 << Self::ITALIC_BIT; } 
+        else { self.attrs &= !(1 << Self::ITALIC_BIT); }
+    }
+
+    #[inline(always)]
+    fn blink(&self) -> bool {
+        (self.attrs & (1 << Self::BLINK_BIT)) != 0
+    }
+    #[inline(always)]
+    fn set_blink(&mut self, v: bool) {
+        if v { self.attrs |= 1 << Self::BLINK_BIT; } 
+        else { self.attrs &= !(1 << Self::BLINK_BIT); }
+    }
+
+    #[inline(always)]
+    fn reverse(&self) -> bool {
+        (self.attrs & (1 << Self::REVERSE_BIT)) != 0
+    }
+    #[inline(always)]
+    fn set_reverse(&mut self, v: bool) {
+        if v { self.attrs |= 1 << Self::REVERSE_BIT; } 
+        else { self.attrs &= !(1 << Self::REVERSE_BIT); }
+    }
+
+    #[inline(always)]
+    fn conceal(&self) -> bool {
+        (self.attrs & (1 << Self::CONCEAL_BIT)) != 0
+    }
+    #[inline(always)]
+    fn set_conceal(&mut self, v: bool) {
+        if v { self.attrs |= 1 << Self::CONCEAL_BIT; } 
+        else { self.attrs &= !(1 << Self::CONCEAL_BIT); }
+    }
+
+    #[inline(always)]
+    fn strike(&self) -> bool {
+        (self.attrs & (1 << Self::STRIKE_BIT)) != 0
+    }
+    #[inline(always)]
+    fn set_strike(&mut self, v: bool) {
+        if v { self.attrs |= 1 << Self::STRIKE_BIT; } 
+        else { self.attrs &= !(1 << Self::STRIKE_BIT); }
+    }
+
+    #[inline(always)]
+    fn font(&self) -> u8 {
+        ((self.attrs >> Self::FONT_SHIFT) & Self::FONT_MASK) as u8
+    }
+    #[inline(always)]
+    fn set_font(&mut self, v: u8) {
+        self.attrs = (self.attrs & !(Self::FONT_MASK << Self::FONT_SHIFT)) 
+            | (((v as u32) & Self::FONT_MASK) << Self::FONT_SHIFT);
+    }
+
+    #[inline(always)]
+    fn small(&self) -> bool {
+        (self.attrs & (1 << Self::SMALL_BIT)) != 0
+    }
+    #[inline(always)]
+    fn set_small(&mut self, v: bool) {
+        if v { self.attrs |= 1 << Self::SMALL_BIT; } 
+        else { self.attrs &= !(1 << Self::SMALL_BIT); }
+    }
+
+    #[inline(always)]
+    fn baseline(&self) -> u8 {
+        ((self.attrs >> Self::BASELINE_SHIFT) & Self::BASELINE_MASK) as u8
+    }
+    #[inline(always)]
+    fn set_baseline(&mut self, v: u8) {
+        self.attrs = (self.attrs & !(Self::BASELINE_MASK << Self::BASELINE_SHIFT)) 
+            | (((v as u32) & Self::BASELINE_MASK) << Self::BASELINE_SHIFT);
+    }
+
+    #[inline(always)]
+    fn protected_cell(&self) -> bool {
+        (self.attrs & (1 << Self::PROTECTED_BIT)) != 0
+    }
+    #[inline(always)]
+    fn set_protected_cell(&mut self, v: bool) {
+        if v { self.attrs |= 1 << Self::PROTECTED_BIT; } 
+        else { self.attrs &= !(1 << Self::PROTECTED_BIT); }
+    }
+
+    #[inline(always)]
+    fn dwl(&self) -> bool {
+        (self.attrs & (1 << Self::DWL_BIT)) != 0
+    }
+    #[inline(always)]
+    fn set_dwl(&mut self, v: bool) {
+        if v { self.attrs |= 1 << Self::DWL_BIT; } 
+        else { self.attrs &= !(1 << Self::DWL_BIT); }
+    }
+
+    #[inline(always)]
+    fn dhl(&self) -> u8 {
+        ((self.attrs >> Self::DHL_SHIFT) & Self::DHL_MASK) as u8
+    }
+    #[inline(always)]
+    fn set_dhl(&mut self, v: u8) {
+        self.attrs = (self.attrs & !(Self::DHL_MASK << Self::DHL_SHIFT)) 
+            | (((v as u32) & Self::DHL_MASK) << Self::DHL_SHIFT);
+    }
 }
 
 // ============================================================================
@@ -262,7 +416,7 @@ struct ScreenPen {
 // ============================================================================
 
 /// Internal screen cell representation
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct ScreenCell {
     chars: [u32; VTERM_MAX_CHARS_PER_CELL],
     pen: ScreenPen,
@@ -385,29 +539,30 @@ impl ScreenBuffer {
         self.row_indices[start_row..end_row].rotate_right(n);
     }
 
-    /// Clear a row (fill with default cells)
+    /// Clear a row using bulk fill - O(cols) memset-like operation
     #[inline]
     fn clear_row(&mut self, row: usize, pen: &ScreenPen) {
+        let template = ScreenCell {
+            chars: [0; VTERM_MAX_CHARS_PER_CELL],
+            pen: *pen,
+        };
         let row_slice = self.get_row_mut(row);
-        for cell in row_slice.iter_mut() {
-            cell.chars[0] = 0;
-            cell.pen = *pen;
-        }
+        row_slice.fill(template);
     }
 
-    /// Clear cells in a row range [start_col, end_col)
+    /// Clear cells in a row range [start_col, end_col) using bulk fill
     #[inline]
     fn clear_row_range(&mut self, row: usize, start_col: usize, end_col: usize, pen: &ScreenPen) {
+        let template = ScreenCell {
+            chars: [0; VTERM_MAX_CHARS_PER_CELL],
+            pen: *pen,
+        };
         let phys_row = self.row_indices[row];
         let start = phys_row * self.cols + start_col;
         let end = phys_row * self.cols + end_col;
-        for cell in &mut self.cells[start..end] {
-            cell.chars[0] = 0;
-            cell.pen = *pen;
-        }
+        self.cells[start..end].fill(template);
     }
 
-    /// Resize buffer, preserving content where possible
     fn resize(&mut self, new_rows: usize, new_cols: usize) {
         if new_rows == self.rows && new_cols == self.cols {
             return;
@@ -417,15 +572,12 @@ impl ScreenBuffer {
         let copy_rows = self.rows.min(new_rows);
         let copy_cols = self.cols.min(new_cols);
 
-        // Copy existing content using logical row order
         for logical_row in 0..copy_rows {
             let old_phys_row = self.row_indices[logical_row];
             let old_start = old_phys_row * self.cols;
             let new_start = logical_row * new_cols;
-            
-            for col in 0..copy_cols {
-                new_cells[new_start + col] = self.cells[old_start + col].clone();
-            }
+            new_cells[new_start..new_start + copy_cols]
+                .copy_from_slice(&self.cells[old_start..old_start + copy_cols]);
         }
 
         self.cells = new_cells;
@@ -748,18 +900,18 @@ impl VTermScreen {
 
         // Copy attributes
         cell.attrs = VTermScreenCellAttrs::default();
-        cell.attrs.set_bold(internal.pen.bold);
-        cell.attrs.set_underline(internal.pen.underline);
-        cell.attrs.set_italic(internal.pen.italic);
-        cell.attrs.set_blink(internal.pen.blink);
-        cell.attrs.set_reverse(internal.pen.reverse);
-        cell.attrs.set_conceal(internal.pen.conceal);
-        cell.attrs.set_strike(internal.pen.strike);
-        cell.attrs.set_font(internal.pen.font);
-        cell.attrs.set_small(internal.pen.small);
-        cell.attrs.set_baseline(internal.pen.baseline);
-        cell.attrs.set_dwl(internal.pen.dwl);
-        cell.attrs.set_dhl(internal.pen.dhl);
+        cell.attrs.set_bold(internal.pen.bold());
+        cell.attrs.set_underline(internal.pen.underline());
+        cell.attrs.set_italic(internal.pen.italic());
+        cell.attrs.set_blink(internal.pen.blink());
+        cell.attrs.set_reverse(internal.pen.reverse());
+        cell.attrs.set_conceal(internal.pen.conceal());
+        cell.attrs.set_strike(internal.pen.strike());
+        cell.attrs.set_font(internal.pen.font());
+        cell.attrs.set_small(internal.pen.small());
+        cell.attrs.set_baseline(internal.pen.baseline());
+        cell.attrs.set_dwl(internal.pen.dwl());
+        cell.attrs.set_dhl(internal.pen.dhl());
 
         // Copy colors
         cell.fg = internal.pen.fg;
@@ -913,9 +1065,9 @@ impl VTermScreen {
             }
 
             cell.pen = pen;
-            cell.pen.protected_cell = protected;
-            cell.pen.dwl = dwl;
-            cell.pen.dhl = dhl;
+            cell.pen.set_protected_cell(protected);
+            cell.pen.set_dwl(dwl);
+            cell.pen.set_dhl(dhl);
         } else {
             return false;
         }
@@ -1026,17 +1178,39 @@ impl VTermScreen {
             ..Default::default()
         };
 
-        for row in rect.start_row..rect.end_row.min(self.rows) {
-            for col in rect.start_col..rect.end_col.min(self.cols) {
-                if let Some(cell) = self.get_cell_internal_mut(row, col) {
-                    if selective && cell.pen.protected_cell {
-                        continue;
+        let start_row = rect.start_row.max(0) as usize;
+        let end_row = rect.end_row.min(self.rows) as usize;
+        let start_col = rect.start_col.max(0) as usize;
+        let end_col = rect.end_col.min(self.cols) as usize;
+
+        if start_row >= end_row || start_col >= end_col {
+            return true;
+        }
+
+        let is_full_width = start_col == 0 && end_col == self.cols as usize;
+
+        if let Some(buffer) = self.buffers[self.buffer_idx].as_mut() {
+            if selective {
+                for row in start_row..end_row {
+                    for col in start_col..end_col {
+                        let cell = buffer.get_mut(row, col);
+                        if !cell.pen.protected_cell() {
+                            cell.chars[0] = 0;
+                            cell.pen = erase_pen;
+                        }
                     }
-                    cell.chars[0] = 0;
-                    cell.pen = erase_pen;
+                }
+            } else if is_full_width {
+                for row in start_row..end_row {
+                    buffer.clear_row(row, &erase_pen);
+                }
+            } else {
+                for row in start_row..end_row {
+                    buffer.clear_row_range(row, start_col, end_col, &erase_pen);
                 }
             }
         }
+
         self.damage_rect(rect);
         true
     }
@@ -1048,18 +1222,18 @@ impl VTermScreen {
     ) -> bool {
         unsafe {
             match attr {
-                crate::pen::VTermAttr::Bold => self.pen.bold = val.boolean != 0,
-                crate::pen::VTermAttr::Underline => self.pen.underline = val.number as u8,
-                crate::pen::VTermAttr::Italic => self.pen.italic = val.boolean != 0,
-                crate::pen::VTermAttr::Blink => self.pen.blink = val.boolean != 0,
-                crate::pen::VTermAttr::Reverse => self.pen.reverse = val.boolean != 0,
-                crate::pen::VTermAttr::Conceal => self.pen.conceal = val.boolean != 0,
-                crate::pen::VTermAttr::Strike => self.pen.strike = val.boolean != 0,
-                crate::pen::VTermAttr::Font => self.pen.font = val.number as u8,
+                crate::pen::VTermAttr::Bold => self.pen.set_bold(val.boolean != 0),
+                crate::pen::VTermAttr::Underline => self.pen.set_underline(val.number as u8),
+                crate::pen::VTermAttr::Italic => self.pen.set_italic(val.boolean != 0),
+                crate::pen::VTermAttr::Blink => self.pen.set_blink(val.boolean != 0),
+                crate::pen::VTermAttr::Reverse => self.pen.set_reverse(val.boolean != 0),
+                crate::pen::VTermAttr::Conceal => self.pen.set_conceal(val.boolean != 0),
+                crate::pen::VTermAttr::Strike => self.pen.set_strike(val.boolean != 0),
+                crate::pen::VTermAttr::Font => self.pen.set_font(val.number as u8),
                 crate::pen::VTermAttr::Foreground => self.pen.fg = val.color,
                 crate::pen::VTermAttr::Background => self.pen.bg = val.color,
-                crate::pen::VTermAttr::Small => self.pen.small = val.boolean != 0,
-                crate::pen::VTermAttr::Baseline => self.pen.baseline = val.number as u8,
+                crate::pen::VTermAttr::Small => self.pen.set_small(val.boolean != 0),
+                crate::pen::VTermAttr::Baseline => self.pen.set_baseline(val.number as u8),
             }
         }
         true
@@ -1740,5 +1914,75 @@ mod tests {
         assert_eq!(buffer.get(2, 3).chars[0], 'Y' as u32);
         // New cells should be default
         assert_eq!(buffer.get(4, 5).chars[0], 0);
+    }
+
+    #[test]
+    fn test_screen_pen_bitfield() {
+        let mut pen = ScreenPen::default();
+        
+        pen.set_bold(true);
+        assert!(pen.bold());
+        
+        pen.set_underline(3);
+        assert_eq!(pen.underline(), 3);
+        
+        pen.set_italic(true);
+        assert!(pen.italic());
+        
+        pen.set_font(10);
+        assert_eq!(pen.font(), 10);
+        
+        pen.set_protected_cell(true);
+        assert!(pen.protected_cell());
+        
+        pen.set_dwl(true);
+        assert!(pen.dwl());
+        
+        pen.set_dhl(2);
+        assert_eq!(pen.dhl(), 2);
+        
+        assert!(pen.bold());
+        assert_eq!(pen.underline(), 3);
+        assert!(pen.italic());
+    }
+
+    #[test]
+    fn test_screen_buffer_clear_row_bulk() {
+        let mut buffer = ScreenBuffer::new(3, 10);
+        
+        for col in 0..10 {
+            buffer.get_mut(1, col).chars[0] = 'X' as u32;
+        }
+        
+        let pen = ScreenPen::default();
+        buffer.clear_row(1, &pen);
+        
+        for col in 0..10 {
+            assert_eq!(buffer.get(1, col).chars[0], 0);
+        }
+    }
+
+    #[test]
+    fn test_screen_buffer_clear_row_range_bulk() {
+        let mut buffer = ScreenBuffer::new(3, 10);
+        
+        for col in 0..10 {
+            buffer.get_mut(1, col).chars[0] = 'X' as u32;
+        }
+        
+        let pen = ScreenPen::default();
+        buffer.clear_row_range(1, 3, 7, &pen);
+        
+        assert_eq!(buffer.get(1, 2).chars[0], 'X' as u32);
+        assert_eq!(buffer.get(1, 3).chars[0], 0);
+        assert_eq!(buffer.get(1, 6).chars[0], 0);
+        assert_eq!(buffer.get(1, 7).chars[0], 'X' as u32);
+    }
+
+    #[test]
+    fn test_screen_cell_is_copy() {
+        let cell = ScreenCell::default();
+        let cell2 = cell;
+        assert_eq!(cell.chars[0], cell2.chars[0]);
     }
 }

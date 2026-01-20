@@ -1101,24 +1101,71 @@ impl VTermState {
         if let Some(rgb) = spec.strip_prefix("rgb:") {
             let parts: Vec<&str> = rgb.split('/').collect();
             if parts.len() == 3 {
-                let r = u8::from_str_radix(&parts[0][..2.min(parts[0].len())], 16).ok()?;
-                let g = u8::from_str_radix(&parts[1][..2.min(parts[1].len())], 16).ok()?;
-                let b = u8::from_str_radix(&parts[2][..2.min(parts[2].len())], 16).ok()?;
+                let r = parse_hex_byte(parts[0].as_bytes())?;
+                let g = parse_hex_byte(parts[1].as_bytes())?;
+                let b = parse_hex_byte(parts[2].as_bytes())?;
                 return Some(VTermColor::rgb(r, g, b));
             }
         } else if let Some(hex) = spec.strip_prefix('#') {
-            if hex.len() == 6 {
-                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            let bytes = hex.as_bytes();
+            if bytes.len() == 6 {
+                let r = parse_hex_pair(bytes[0], bytes[1])?;
+                let g = parse_hex_pair(bytes[2], bytes[3])?;
+                let b = parse_hex_pair(bytes[4], bytes[5])?;
                 return Some(VTermColor::rgb(r, g, b));
-            } else if hex.len() == 3 {
-                let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
-                let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
-                let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+            } else if bytes.len() == 3 {
+                let r = HEX_DECODE_LUT[bytes[0] as usize]? * 17;
+                let g = HEX_DECODE_LUT[bytes[1] as usize]? * 17;
+                let b = HEX_DECODE_LUT[bytes[2] as usize]? * 17;
                 return Some(VTermColor::rgb(r, g, b));
             }
         }
+        None
+    }
+}
+
+static HEX_DECODE_LUT: [Option<u8>; 256] = {
+    let mut lut = [None; 256];
+    lut[b'0' as usize] = Some(0);
+    lut[b'1' as usize] = Some(1);
+    lut[b'2' as usize] = Some(2);
+    lut[b'3' as usize] = Some(3);
+    lut[b'4' as usize] = Some(4);
+    lut[b'5' as usize] = Some(5);
+    lut[b'6' as usize] = Some(6);
+    lut[b'7' as usize] = Some(7);
+    lut[b'8' as usize] = Some(8);
+    lut[b'9' as usize] = Some(9);
+    lut[b'a' as usize] = Some(10);
+    lut[b'b' as usize] = Some(11);
+    lut[b'c' as usize] = Some(12);
+    lut[b'd' as usize] = Some(13);
+    lut[b'e' as usize] = Some(14);
+    lut[b'f' as usize] = Some(15);
+    lut[b'A' as usize] = Some(10);
+    lut[b'B' as usize] = Some(11);
+    lut[b'C' as usize] = Some(12);
+    lut[b'D' as usize] = Some(13);
+    lut[b'E' as usize] = Some(14);
+    lut[b'F' as usize] = Some(15);
+    lut
+};
+
+#[inline]
+fn parse_hex_pair(hi: u8, lo: u8) -> Option<u8> {
+    let h = HEX_DECODE_LUT[hi as usize]?;
+    let l = HEX_DECODE_LUT[lo as usize]?;
+    Some((h << 4) | l)
+}
+
+#[inline]
+fn parse_hex_byte(bytes: &[u8]) -> Option<u8> {
+    if bytes.len() >= 2 {
+        parse_hex_pair(bytes[0], bytes[1])
+    } else if bytes.len() == 1 {
+        let v = HEX_DECODE_LUT[bytes[0] as usize]?;
+        Some((v << 4) | v)
+    } else {
         None
     }
 }
@@ -1748,6 +1795,27 @@ mod tests {
         assert!(color.is_some());
         let c = color.unwrap();
         assert_eq!(c.get_rgb(), Some((255, 0, 136)));
+    }
+
+    #[test]
+    fn test_hex_lut_parsing() {
+        assert_eq!(parse_hex_pair(b'0', b'0'), Some(0x00));
+        assert_eq!(parse_hex_pair(b'f', b'f'), Some(0xff));
+        assert_eq!(parse_hex_pair(b'F', b'F'), Some(0xff));
+        assert_eq!(parse_hex_pair(b'a', b'B'), Some(0xab));
+        assert_eq!(parse_hex_pair(b'1', b'2'), Some(0x12));
+        assert_eq!(parse_hex_pair(b'g', b'0'), None);
+        assert_eq!(parse_hex_pair(b'0', b'z'), None);
+    }
+
+    #[test]
+    fn test_hex_byte_parsing() {
+        assert_eq!(parse_hex_byte(b"ff"), Some(0xff));
+        assert_eq!(parse_hex_byte(b"00"), Some(0x00));
+        assert_eq!(parse_hex_byte(b"AB"), Some(0xab));
+        assert_eq!(parse_hex_byte(b"f"), Some(0xff));
+        assert_eq!(parse_hex_byte(b"0"), Some(0x00));
+        assert_eq!(parse_hex_byte(b""), None);
     }
 
     #[test]

@@ -251,15 +251,15 @@ unsafe extern "C" fn on_dcs(
 
     let cmd_byte = *command as u8;
 
+    let data = if frag.str_.is_null() || frag.len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(frag.str_ as *const u8, frag.len)
+    };
+
     match cmd_byte {
-        b'q' => {
-            let data = if frag.str_.is_null() || frag.len == 0 {
-                &[]
-            } else {
-                std::slice::from_raw_parts(frag.str_ as *const u8, frag.len)
-            };
-            state.graphics.handle_sixel(data) as c_int
-        }
+        b'q' => state.graphics.handle_sixel(data) as c_int,
+        b'G' => state.graphics.handle_kitty(data) as c_int,
         _ => 1,
     }
 }

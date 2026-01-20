@@ -909,6 +909,9 @@ impl VTermState {
             133 => {
                 self.handle_osc_133(data);
             }
+            1337 => {
+                self.handle_osc_1337(data);
+            }
             _ => {
                 if let Some(fallbacks) = self.fallbacks {
                     unsafe {
@@ -1033,6 +1036,18 @@ impl VTermState {
     }
 
     fn handle_osc_133(&mut self, _data: &[u8]) {
+    }
+
+    fn handle_osc_1337(&mut self, data: &[u8]) {
+        let s = match std::str::from_utf8(data) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+
+        if s.starts_with("File=") {
+            let file_data = &s[5..];
+            self.graphics.handle_iterm2(file_data.as_bytes());
+        }
     }
 
     fn get_256_color(&self, index: usize) -> Option<VTermColor> {

@@ -1073,11 +1073,9 @@ impl VTermState {
     fn send_osc_4_response(&self, index: usize, color: &VTermColor) {
         if let Some(vt) = unsafe { self.vt.as_mut() } {
             if let Some((r, g, b)) = color.get_rgb() {
-                let response = format!(
-                    "\x1b]4;{};rgb:{:02x}{:02x}/{:02x}{:02x}/{:02x}{:02x}\x1b\\",
-                    index, r, r, g, g, b, b
-                );
-                vt.push_output(response.as_bytes());
+                let mut buf = [0u8; 40];
+                let len = write_osc_4_response(&mut buf, index, r, g, b);
+                vt.push_output(&buf[..len]);
             }
         }
     }
@@ -1153,6 +1151,55 @@ fn parse_hex_byte(bytes: &[u8]) -> Option<u8> {
     } else {
         None
     }
+}
+
+const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
+
+#[inline]
+fn write_osc_4_response(buf: &mut [u8], index: usize, r: u8, g: u8, b: u8) -> usize {
+    buf[0] = 0x1b;
+    buf[1] = b']';
+    buf[2] = b'4';
+    buf[3] = b';';
+    let mut pos = 4;
+
+    if index >= 100 {
+        buf[pos] = b'0' + (index / 100) as u8;
+        pos += 1;
+    }
+    if index >= 10 {
+        buf[pos] = b'0' + ((index / 10) % 10) as u8;
+        pos += 1;
+    }
+    buf[pos] = b'0' + (index % 10) as u8;
+    pos += 1;
+
+    buf[pos..pos + 5].copy_from_slice(b";rgb:");
+    pos += 5;
+
+    buf[pos] = HEX_CHARS[(r >> 4) as usize];
+    buf[pos + 1] = HEX_CHARS[(r & 0xf) as usize];
+    buf[pos + 2] = HEX_CHARS[(r >> 4) as usize];
+    buf[pos + 3] = HEX_CHARS[(r & 0xf) as usize];
+    buf[pos + 4] = b'/';
+    pos += 5;
+
+    buf[pos] = HEX_CHARS[(g >> 4) as usize];
+    buf[pos + 1] = HEX_CHARS[(g & 0xf) as usize];
+    buf[pos + 2] = HEX_CHARS[(g >> 4) as usize];
+    buf[pos + 3] = HEX_CHARS[(g & 0xf) as usize];
+    buf[pos + 4] = b'/';
+    pos += 5;
+
+    buf[pos] = HEX_CHARS[(b >> 4) as usize];
+    buf[pos + 1] = HEX_CHARS[(b & 0xf) as usize];
+    buf[pos + 2] = HEX_CHARS[(b >> 4) as usize];
+    buf[pos + 3] = HEX_CHARS[(b & 0xf) as usize];
+    pos += 4;
+
+    buf[pos] = 0x1b;
+    buf[pos + 1] = b'\\';
+    pos + 2
 }
 
 // ============================================================================

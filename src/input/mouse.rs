@@ -2,12 +2,33 @@
 
 use std::os::raw::c_int;
 
-use super::{C1_CSI, VTermModifier};
+use super::{VTermModifier, C1_CSI};
 use crate::state::MouseProtocol;
 use crate::vterm::VTerm;
 
 const MOUSE_WANT_DRAG: c_int = 0x02;
 const MOUSE_WANT_MOVE: c_int = 0x04;
+
+#[inline]
+fn write_i32_to_buf(buf: &mut [u8], mut n: i32) -> usize {
+    if n == 0 {
+        buf[0] = b'0';
+        return 1;
+    }
+
+    let mut tmp = [0u8; 11];
+    let mut i = 0;
+    while n > 0 {
+        tmp[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        i += 1;
+    }
+
+    for j in 0..i {
+        buf[j] = tmp[i - 1 - j];
+    }
+    i
+}
 
 fn fill_utf8(codepoint: u32, buf: &mut [u8]) -> usize {
     if codepoint < 0x80 {
@@ -56,42 +77,45 @@ impl VTerm {
                     code = 3;
                 }
 
-                let data = format!(
-                    "M{}{}{}",
-                    ((code | modifiers) + 0x20) as u8 as char,
-                    (col + 0x21) as u8 as char,
-                    (row + 0x21) as u8 as char
-                );
-                self.push_output_sprintf_ctrl(C1_CSI, data.as_bytes());
+                let data: [u8; 4] = [
+                    b'M',
+                    ((code | modifiers) + 0x20) as u8,
+                    (col + 0x21) as u8,
+                    (row + 0x21) as u8,
+                ];
+                self.push_output_sprintf_ctrl(C1_CSI, &data);
             }
 
             MouseProtocol::Utf8 => {
-                let mut utf8 = [0u8; 18];
-                let mut len = 0;
+                let mut data = [0u8; 19];
+                data[0] = b'M';
+                let mut len = 1;
 
                 if !pressed {
                     code = 3;
                 }
 
-                len += fill_utf8(((code | modifiers) + 0x20) as u32, &mut utf8[len..]);
-                len += fill_utf8((col + 0x21) as u32, &mut utf8[len..]);
-                len += fill_utf8((row + 0x21) as u32, &mut utf8[len..]);
+                len += fill_utf8(((code | modifiers) + 0x20) as u32, &mut data[len..]);
+                len += fill_utf8((col + 0x21) as u32, &mut data[len..]);
+                len += fill_utf8((row + 0x21) as u32, &mut data[len..]);
 
-                let mut data = Vec::with_capacity(len + 1);
-                data.push(b'M');
-                data.extend_from_slice(&utf8[..len]);
-                self.push_output_sprintf_ctrl(C1_CSI, &data);
+                self.push_output_sprintf_ctrl(C1_CSI, &data[..len]);
             }
 
             MouseProtocol::Sgr => {
-                let data = format!(
-                    "<{};{};{}{}",
-                    code | modifiers,
-                    col + 1,
-                    row + 1,
-                    if pressed { 'M' } else { 'm' }
-                );
-                self.push_output_sprintf_ctrl(C1_CSI, data.as_bytes());
+                let mut data = [0u8; 32];
+                data[0] = b'<';
+                let mut len = 1;
+                len += write_i32_to_buf(&mut data[len..], code | modifiers);
+                data[len] = b';';
+                len += 1;
+                len += write_i32_to_buf(&mut data[len..], col + 1);
+                data[len] = b';';
+                len += 1;
+                len += write_i32_to_buf(&mut data[len..], row + 1);
+                data[len] = if pressed { b'M' } else { b'm' };
+                len += 1;
+                self.push_output_sprintf_ctrl(C1_CSI, &data[..len]);
             }
 
             MouseProtocol::Rxvt => {
@@ -99,8 +123,18 @@ impl VTerm {
                     code = 3;
                 }
 
-                let data = format!("{};{};{}M", code | modifiers, col + 1, row + 1);
-                self.push_output_sprintf_ctrl(C1_CSI, data.as_bytes());
+                let mut data = [0u8; 32];
+                let mut len = 0;
+                len += write_i32_to_buf(&mut data[len..], code | modifiers);
+                data[len] = b';';
+                len += 1;
+                len += write_i32_to_buf(&mut data[len..], col + 1);
+                data[len] = b';';
+                len += 1;
+                len += write_i32_to_buf(&mut data[len..], row + 1);
+                data[len] = b'M';
+                len += 1;
+                self.push_output_sprintf_ctrl(C1_CSI, &data[..len]);
             }
         }
     }

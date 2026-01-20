@@ -867,6 +867,239 @@ impl VTermState {
             }
         }
     }
+
+    /// Handle OSC (Operating System Command) sequences
+    pub fn on_osc(&mut self, command: c_int, data: &[u8], is_final: bool) -> bool {
+        if !is_final {
+            return true;
+        }
+
+        match command {
+            0 => {
+                self.set_termprop_string(VTermProp::IconName, data);
+                self.set_termprop_string(VTermProp::Title, data);
+            }
+            1 => {
+                self.set_termprop_string(VTermProp::IconName, data);
+            }
+            2 => {
+                self.set_termprop_string(VTermProp::Title, data);
+            }
+            4 => {
+                self.handle_osc_4(data);
+            }
+            7 => {
+                self.handle_osc_7(data);
+            }
+            8 => {
+                self.handle_osc_8(data);
+            }
+            52 => {
+                self.handle_osc_52(data);
+            }
+            104 => {
+                self.handle_osc_104(data);
+            }
+            133 => {
+                self.handle_osc_133(data);
+            }
+            _ => {
+                if let Some(fallbacks) = self.fallbacks {
+                    unsafe {
+                        if let Some(osc_cb) = (*fallbacks).osc {
+                            let frag = VTermStringFragment {
+                                str_: data.as_ptr() as *const c_char,
+                                len: data.len(),
+                                initial: true,
+                                final_: true,
+                            };
+                            osc_cb(command, frag, self.fbdata);
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn set_termprop_string(&mut self, prop: VTermProp, data: &[u8]) {
+        if let Some(callbacks) = self.callbacks {
+            unsafe {
+                if let Some(settermprop) = (*callbacks).settermprop {
+                    let frag = VTermStringFragment {
+                        str_: data.as_ptr() as *const c_char,
+                        len: data.len(),
+                        initial: true,
+                        final_: true,
+                    };
+                    let mut val = VTermValue { string: frag };
+                    settermprop(prop, &mut val, self.cbdata);
+                }
+            }
+        }
+    }
+
+    fn handle_osc_4(&mut self, data: &[u8]) {
+        let s = match std::str::from_utf8(data) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+
+        let mut parts = s.split(';');
+        while let Some(index_str) = parts.next() {
+            let color_spec = match parts.next() {
+                Some(c) => c,
+                None => break,
+            };
+
+            let index: usize = match index_str.parse() {
+                Ok(i) if i < 256 => i,
+                _ => continue,
+            };
+
+            if color_spec == "?" {
+                if let Some(color) = self.get_256_color(index) {
+                    self.send_osc_4_response(index, &color);
+                }
+            } else if let Some(color) = self.parse_color_spec(color_spec) {
+                self.set_256_color(index, color);
+            }
+        }
+    }
+
+    fn handle_osc_7(&mut self, _data: &[u8]) {
+    }
+
+    fn handle_osc_8(&mut self, _data: &[u8]) {
+    }
+
+    fn handle_osc_52(&mut self, data: &[u8]) {
+        let s = match std::str::from_utf8(data) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+
+        let mut parts = s.splitn(2, ';');
+        let _clipboard = parts.next().unwrap_or("");
+        let content = parts.next().unwrap_or("");
+
+        if content == "?" {
+            if let Some(selection_ptr) = self.selection.callbacks {
+                unsafe {
+                    if let Some(query) = (*selection_ptr).query {
+                        query(VTermSelectionMask::Clipboard, self.selection.user);
+                    }
+                }
+            }
+        } else if let Some(selection_ptr) = self.selection.callbacks {
+            unsafe {
+                if let Some(set) = (*selection_ptr).set {
+                    let frag = VTermStringFragment {
+                        str_: content.as_ptr() as *const c_char,
+                        len: content.len(),
+                        initial: true,
+                        final_: true,
+                    };
+                    set(VTermSelectionMask::Clipboard, frag, self.selection.user);
+                }
+            }
+        }
+    }
+
+    fn handle_osc_104(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            self.reset_all_colors();
+            return;
+        }
+
+        let s = match std::str::from_utf8(data) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+
+        for index_str in s.split(';') {
+            if let Ok(index) = index_str.parse::<usize>() {
+                if index < 256 {
+                    self.reset_color(index);
+                }
+            }
+        }
+    }
+
+    fn handle_osc_133(&mut self, _data: &[u8]) {
+    }
+
+    fn get_256_color(&self, index: usize) -> Option<VTermColor> {
+        if index < 16 {
+            Some(self.colors[index])
+        } else if index < 232 {
+            let i = index - 16;
+            let r = crate::pen::RAMP6[(i / 36) % 6];
+            let g = crate::pen::RAMP6[(i / 6) % 6];
+            let b = crate::pen::RAMP6[i % 6];
+            Some(VTermColor::rgb(r, g, b))
+        } else if index < 256 {
+            let grey = crate::pen::RAMP24[index - 232];
+            Some(VTermColor::rgb(grey, grey, grey))
+        } else {
+            None
+        }
+    }
+
+    fn set_256_color(&mut self, index: usize, color: VTermColor) {
+        if index < 16 {
+            self.colors[index] = color;
+        }
+    }
+
+    fn reset_color(&mut self, index: usize) {
+        if index < 16 {
+            self.colors[index] = crate::pen::default_ansi_color(index as u8);
+        }
+    }
+
+    fn reset_all_colors(&mut self) {
+        for i in 0..16 {
+            self.colors[i] = crate::pen::default_ansi_color(i as u8);
+        }
+    }
+
+    fn send_osc_4_response(&self, index: usize, color: &VTermColor) {
+        if let Some(vt) = unsafe { self.vt.as_mut() } {
+            if let Some((r, g, b)) = color.get_rgb() {
+                let response = format!(
+                    "\x1b]4;{};rgb:{:02x}{:02x}/{:02x}{:02x}/{:02x}{:02x}\x1b\\",
+                    index, r, r, g, g, b, b
+                );
+                vt.push_output(response.as_bytes());
+            }
+        }
+    }
+
+    fn parse_color_spec(&self, spec: &str) -> Option<VTermColor> {
+        if let Some(rgb) = spec.strip_prefix("rgb:") {
+            let parts: Vec<&str> = rgb.split('/').collect();
+            if parts.len() == 3 {
+                let r = u8::from_str_radix(&parts[0][..2.min(parts[0].len())], 16).ok()?;
+                let g = u8::from_str_radix(&parts[1][..2.min(parts[1].len())], 16).ok()?;
+                let b = u8::from_str_radix(&parts[2][..2.min(parts[2].len())], 16).ok()?;
+                return Some(VTermColor::rgb(r, g, b));
+            }
+        } else if let Some(hex) = spec.strip_prefix('#') {
+            if hex.len() == 6 {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                return Some(VTermColor::rgb(r, g, b));
+            } else if hex.len() == 3 {
+                let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+                let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+                let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+                return Some(VTermColor::rgb(r, g, b));
+            }
+        }
+        None
+    }
 }
 
 // ============================================================================
@@ -1469,5 +1702,77 @@ mod tests {
             vterm_state_focus_out(ptr::null_mut());
             assert!(vterm_state_get_lineinfo(ptr::null(), 0).is_null());
         }
+    }
+
+    #[test]
+    fn test_osc_parse_color_spec_rgb() {
+        let state = VTermState::new(ptr::null_mut(), 24, 80);
+        
+        let color = state.parse_color_spec("rgb:ff/00/80");
+        assert!(color.is_some());
+        let c = color.unwrap();
+        assert_eq!(c.get_rgb(), Some((255, 0, 128)));
+    }
+
+    #[test]
+    fn test_osc_parse_color_spec_hex() {
+        let state = VTermState::new(ptr::null_mut(), 24, 80);
+        
+        let color = state.parse_color_spec("#ff0080");
+        assert!(color.is_some());
+        let c = color.unwrap();
+        assert_eq!(c.get_rgb(), Some((255, 0, 128)));
+        
+        let color = state.parse_color_spec("#f08");
+        assert!(color.is_some());
+        let c = color.unwrap();
+        assert_eq!(c.get_rgb(), Some((255, 0, 136)));
+    }
+
+    #[test]
+    fn test_osc_get_256_color() {
+        let state = VTermState::new(ptr::null_mut(), 24, 80);
+        
+        let color = state.get_256_color(0);
+        assert!(color.is_some());
+        assert_eq!(color.unwrap().get_rgb(), Some((0, 0, 0)));
+        
+        let color = state.get_256_color(196);
+        assert!(color.is_some());
+        assert_eq!(color.unwrap().get_rgb(), Some((255, 0, 0)));
+        
+        let color = state.get_256_color(232);
+        assert!(color.is_some());
+        assert_eq!(color.unwrap().get_rgb(), Some((0, 0, 0)));
+        
+        let color = state.get_256_color(255);
+        assert!(color.is_some());
+        assert_eq!(color.unwrap().get_rgb(), Some((255, 255, 255)));
+    }
+
+    #[test]
+    fn test_osc_reset_colors() {
+        let mut state = VTermState::new(ptr::null_mut(), 24, 80);
+        
+        state.colors[0] = VTermColor::rgb(100, 100, 100);
+        assert_eq!(state.colors[0].get_rgb(), Some((100, 100, 100)));
+        
+        state.reset_color(0);
+        assert_eq!(state.colors[0].get_rgb(), Some((0, 0, 0)));
+        
+        state.colors[1] = VTermColor::rgb(50, 50, 50);
+        state.reset_all_colors();
+        assert_eq!(state.colors[1].get_rgb(), Some((224, 0, 0)));
+    }
+
+    #[test]
+    fn test_osc_handler() {
+        let mut state = VTermState::new(ptr::null_mut(), 24, 80);
+        
+        assert!(state.on_osc(0, b"Test Title", true));
+        assert!(state.on_osc(1, b"Icon Name", true));
+        assert!(state.on_osc(2, b"Window Title", true));
+        assert!(state.on_osc(104, b"", true));
+        assert!(state.on_osc(999, b"unknown", true));
     }
 }

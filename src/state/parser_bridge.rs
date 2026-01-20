@@ -216,19 +216,20 @@ unsafe extern "C" fn on_csi(
     ) as c_int
 }
 
-/// Parser callback: OSC sequence
 unsafe extern "C" fn on_osc(command: c_int, frag: VTermStringFragment, user: *mut c_void) -> c_int {
     if user.is_null() {
         return 0;
     }
 
-    let _state = &mut *(user as *mut VTermState);
+    let state = &mut *(user as *mut VTermState);
 
-    // TODO: Implement OSC handling (title, colors, etc.)
-    let _ = command;
-    let _ = frag;
+    let data = if frag.str_.is_null() || frag.len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(frag.str_ as *const u8, frag.len)
+    };
 
-    1
+    state.on_osc(command, data, frag.final_) as c_int
 }
 
 /// Parser callback: DCS sequence

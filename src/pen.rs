@@ -3,7 +3,7 @@
 use std::os::raw::c_int;
 
 use crate::color::{
-    VTERM_COLOR_DEFAULT_BG, VTERM_COLOR_DEFAULT_FG, VTERM_COLOR_DEFAULT_MASK, VTermColor,
+    VTermColor, VTERM_COLOR_DEFAULT_BG, VTERM_COLOR_DEFAULT_FG, VTERM_COLOR_DEFAULT_MASK,
 };
 
 /// VTerm attribute types
@@ -121,6 +121,12 @@ pub fn lookup_default_color_ansi(idx: usize) -> Option<VTermColor> {
     } else {
         None
     }
+}
+
+#[inline]
+pub fn default_ansi_color(idx: u8) -> VTermColor {
+    let rgb = &ANSI_COLORS[(idx as usize) & 0x0F];
+    VTermColor::rgb(rgb.red, rgb.green, rgb.blue)
 }
 
 /// Look up color from 256-color palette

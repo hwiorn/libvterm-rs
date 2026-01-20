@@ -451,16 +451,10 @@ impl VTermState {
             }
         }
 
-        // Initialize tab stops (every 8 columns)
+        // Initialize tab stops (every 8 columns) - O(1) using fill
+        // Each byte represents 8 columns, bit 0 = column 0,8,16,...
         let tabstops_len = ((cols + 7) / 8) as usize;
-        let mut tabstops = vec![0u8; tabstops_len];
-        for i in (0..cols).step_by(8) {
-            let byte_idx = (i / 8) as usize;
-            let bit_idx = (i % 8) as usize;
-            if byte_idx < tabstops.len() {
-                tabstops[byte_idx] |= 1 << bit_idx;
-            }
-        }
+        let tabstops = vec![0x01u8; tabstops_len];
 
         // Initialize line info
         let lineinfo_primary = vec![VTermLineInfo::default(); rows as usize];
@@ -633,17 +627,8 @@ impl VTermState {
         self.protected_cell = false;
 
         if hard {
-            // Reset tab stops (every 8 columns)
-            for byte in &mut self.tabstops {
-                *byte = 0;
-            }
-            for i in (0..self.cols).step_by(8) {
-                let byte_idx = (i / 8) as usize;
-                let bit_idx = (i % 8) as usize;
-                if byte_idx < self.tabstops.len() {
-                    self.tabstops[byte_idx] |= 1 << bit_idx;
-                }
-            }
+            // Reset tab stops (every 8 columns) - O(1) fill
+            self.tabstops.fill(0x01);
 
             // Reset line info
             for lineinfo in self.lineinfos.iter_mut().flatten() {

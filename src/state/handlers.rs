@@ -1107,9 +1107,8 @@ impl VTermState {
                 match val {
                     0 => self.clear_col_tabstop(self.pos.col),
                     3 | 5 => {
-                        for col in 0..self.cols {
-                            self.clear_col_tabstop(col);
-                        }
+                        // O(1) clear all tabstops
+                        self.tabstops.fill(0);
                     }
                     _ => {}
                 }

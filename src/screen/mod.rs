@@ -1573,9 +1573,46 @@ mod tests {
         // enable_altscreen only allocates the buffer, doesn't switch to it
         screen.enable_altscreen(true);
         assert!(screen.buffers[BUFIDX_ALTSCREEN].is_some());
-        assert_eq!(screen.buffer_idx, BUFIDX_PRIMARY); // Still on primary
+        assert_eq!(screen.buffer_idx, BUFIDX_PRIMARY);
+    }
 
-        // Switching happens via settermprop(AltScreen, true)
+    #[test]
+    fn test_altscreen_switching_via_ffi() {
+        use crate::parser::vterm_input_write;
+        use crate::vterm::{vterm_free, vterm_new};
+
+        unsafe {
+            let vt = vterm_new(24, 80);
+            assert!(!vt.is_null());
+
+            let screen = vterm_obtain_screen(vt);
+            assert!(!screen.is_null());
+
+            vterm_screen_enable_altscreen(screen, 1);
+            vterm_screen_reset(screen, 1);
+
+            let pos0 = VTermPos { row: 0, col: 0 };
+            let pos7 = VTermPos { row: 0, col: 7 };
+            let mut cell = VTermScreenCell::default();
+
+            vterm_input_write(vt, b"Primary".as_ptr() as *const i8, 7);
+            vterm_screen_get_cell(screen, pos0, &mut cell);
+            assert_eq!(cell.chars[0], b'P' as u32);
+
+            vterm_input_write(vt, b"\x1b[?1049h".as_ptr() as *const i8, 8);
+            vterm_screen_get_cell(screen, pos0, &mut cell);
+            assert_eq!(cell.chars[0], 0);
+
+            vterm_input_write(vt, b"Alt".as_ptr() as *const i8, 3);
+            vterm_screen_get_cell(screen, pos7, &mut cell);
+            assert_eq!(cell.chars[0], b'A' as u32);
+
+            vterm_input_write(vt, b"\x1b[?1049l".as_ptr() as *const i8, 8);
+            vterm_screen_get_cell(screen, pos0, &mut cell);
+            assert_eq!(cell.chars[0], b'P' as u32);
+
+            vterm_free(vt);
+        }
     }
 
     #[test]

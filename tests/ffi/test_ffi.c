@@ -70,6 +70,7 @@ extern size_t vterm_screen_get_text(const VTermScreen* screen, char* str, size_t
 extern VTermState* vterm_obtain_state(VTerm* vt);
 extern void vterm_state_reset(VTermState* state, int hard);
 extern void vterm_state_get_cursorpos(const VTermState* state, VTermPos* cursorpos);
+extern void vterm_screen_enable_altscreen(VTermScreen* screen, int altscreen);
 
 static int tests_passed = 0;
 static int tests_failed = 0;
@@ -315,8 +316,8 @@ TEST(scroll_region) {
     vterm_free(vt);
 }
 
-/* Test: Altscreen enable (allocation only, not switching) */
-TEST(altscreen_enable) {
+/* Test: Altscreen buffer switching */
+TEST(altscreen) {
     VTerm* vt = vterm_new(24, 80);
     ASSERT(vt != NULL);
     vterm_set_utf8(vt, 1);
@@ -324,20 +325,31 @@ TEST(altscreen_enable) {
     VTermScreen* screen = vterm_obtain_screen(vt);
     vterm_screen_reset(screen, 1);
 
-    /* Write to primary screen */
+    vterm_screen_enable_altscreen(screen, 1);
+
+    VTermScreenCell cell;
+    VTermPos pos0 = {0, 0};
+    VTermPos pos7 = {0, 7};
+
     vterm_input_write(vt, "Primary", 7);
 
-    /* Verify primary content */
-    VTermScreenCell cell;
-    VTermPos pos = {0, 0};
-    vterm_screen_get_cell(screen, pos, &cell);
+    vterm_screen_get_cell(screen, pos0, &cell);
     ASSERT_EQ(cell.chars[0], 'P');
 
-    /* Enable altscreen allocation via DECSET 1049 - verify no crash */
     vterm_input_write(vt, "\x1b[?1049h", 8);
 
-    /* Switch back - verify no crash */
+    vterm_screen_get_cell(screen, pos0, &cell);
+    ASSERT_EQ(cell.chars[0], 0);
+
+    vterm_input_write(vt, "Alt", 3);
+
+    vterm_screen_get_cell(screen, pos7, &cell);
+    ASSERT_EQ(cell.chars[0], 'A');
+
     vterm_input_write(vt, "\x1b[?1049l", 8);
+
+    vterm_screen_get_cell(screen, pos0, &cell);
+    ASSERT_EQ(cell.chars[0], 'P');
 
     vterm_free(vt);
 }
@@ -355,7 +367,7 @@ int main(void) {
     RUN_TEST(sgr_colors);
     RUN_TEST(unicode_chars);
     RUN_TEST(scroll_region);
-    RUN_TEST(altscreen_enable);
+    RUN_TEST(altscreen);
 
     printf("\n=== Results ===\n");
     printf("Passed: %d\n", tests_passed);

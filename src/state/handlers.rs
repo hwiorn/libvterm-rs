@@ -495,7 +495,19 @@ impl VTermState {
 
     /// Internal termprop setter
     fn set_termprop_internal(&mut self, prop: VTermProp, val: &mut VTermValue) -> c_int {
-        // Update internal state
+        // Call callback FIRST (screen switches buffer_idx)
+        // This matches C libvterm behavior where callback is called before internal state update
+        if let Some(callbacks) = self.callbacks {
+            unsafe {
+                if let Some(settermprop) = (*callbacks).settermprop {
+                    if settermprop(prop, val, self.cbdata) == 0 {
+                        return 0;
+                    }
+                }
+            }
+        }
+
+        // Update internal state AFTER callback
         unsafe {
             match prop {
                 VTermProp::CursorVisible => {
@@ -512,6 +524,15 @@ impl VTermState {
                     } else {
                         super::BUFIDX_PRIMARY
                     };
+                    if alt {
+                        let rect = VTermRect {
+                            start_row: 0,
+                            start_col: 0,
+                            end_row: self.rows,
+                            end_col: self.cols,
+                        };
+                        self.erase(rect, false);
+                    }
                 }
                 VTermProp::Reverse => {
                     self.mode.screen = val.boolean != 0;
@@ -538,15 +559,6 @@ impl VTermState {
                     self.mode.report_focus = val.boolean != 0;
                 }
                 VTermProp::Title | VTermProp::IconName => {}
-            }
-        }
-
-        // Call callback
-        if let Some(callbacks) = self.callbacks {
-            unsafe {
-                if let Some(settermprop) = (*callbacks).settermprop {
-                    return settermprop(prop, val, self.cbdata);
-                }
             }
         }
 

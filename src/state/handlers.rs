@@ -1074,6 +1074,23 @@ impl VTermState {
                     cancel_phantom = false;
                 }
             }
+            0x63 => {
+                // DA1 - Primary Device Attributes
+                let arg = csi_arg_or(args.first().copied().unwrap_or(CSI_ARG_MISSING), 0);
+                if arg == 0 && !self.vt.is_null() {
+                    unsafe {
+                        (*self.vt).push_output_bytes(b"\x1b[?1;2c");
+                    }
+                }
+            }
+            0x3e63 => {
+                // DA2 - Secondary Device Attributes
+                if !self.vt.is_null() {
+                    unsafe {
+                        (*self.vt).push_output_bytes(b"\x1b[>0;100;0c");
+                    }
+                }
+            }
             0x64 => {
                 // VPA - Vertical Position Absolute
                 let row = csi_arg_or(args.first().copied().unwrap_or(CSI_ARG_MISSING), 1);
@@ -1144,6 +1161,30 @@ impl VTermState {
             0x6d => {
                 // SGR - Select Graphic Rendition
                 self.handle_sgr(args);
+            }
+            0x6e => {
+                // DSR - Device Status Report / CPR - Cursor Position Report
+                let arg = csi_arg_or(args.first().copied().unwrap_or(CSI_ARG_MISSING), 0);
+                if !self.vt.is_null() {
+                    match arg {
+                        5 => unsafe {
+                            (*self.vt).push_output_bytes(b"\x1b[0n");
+                        },
+                        6 => {
+                            let row = if self.mode.origin {
+                                (self.pos.row - self.scrollregion_top).max(0) + 1
+                            } else {
+                                self.pos.row + 1
+                            };
+                            let col = self.pos.col + 1;
+                            let resp = format!("\x1b[{};{}R", row, col);
+                            unsafe {
+                                (*self.vt).push_output_bytes(resp.as_bytes());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
             0x72 => {
                 // DECSTBM - Set Top and Bottom Margins

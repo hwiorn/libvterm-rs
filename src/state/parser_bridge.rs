@@ -302,9 +302,26 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
 
     let state = &mut *(user as *mut VTermState);
 
+    let old_rows = state.rows;
+    let old_cols = state.cols;
+
     // Update state dimensions
     state.rows = rows;
     state.cols = cols;
+
+    // Update scroll region bounds if they covered the full screen or exceed new size
+    if state.scrollregion_bottom == old_rows || state.scrollregion_bottom > rows {
+        state.scrollregion_bottom = rows;
+    }
+    if state.scrollregion_top >= state.scrollregion_bottom {
+        state.scrollregion_top = 0;
+    }
+    if state.scrollregion_right == old_cols || state.scrollregion_right > cols {
+        state.scrollregion_right = cols;
+    }
+    if state.scrollregion_left >= state.scrollregion_right {
+        state.scrollregion_left = 0;
+    }
 
     // Resize tabstops
     let tabstops_len = ((cols + 7) / 8) as usize;
@@ -321,6 +338,17 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
     }
     if state.pos.col >= cols {
         state.pos.col = cols - 1;
+    }
+
+    // Propagate resize to state callbacks (e.g. VTermScreen::resize_internal)
+    if let Some(callbacks) = state.callbacks {
+        if let Some(resize_cb) = (*callbacks).resize {
+            let mut fields = super::VTermStateFields {
+                pos: state.pos,
+                lineinfos: [std::ptr::null_mut(), std::ptr::null_mut()],
+            };
+            resize_cb(rows, cols, &mut fields, state.cbdata);
+        }
     }
 
     1

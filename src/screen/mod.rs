@@ -1126,6 +1126,36 @@ impl VTermScreen {
 
     /// Handle scrollrect callback from state layer
     pub fn scrollrect(&mut self, rect: VTermRect, downward: c_int, rightward: c_int) -> bool {
+        // Emit scrollback push callbacks for full-screen upward scrolls on the primary screen
+        // BEFORE scroll_rect_internal rotates/clears the evicted rows.
+        if self.buffer_idx == 0
+            && rect.start_row == 0
+            && rect.end_row == self.rows
+            && rect.start_col == 0
+            && rect.end_col == self.cols
+            && downward > 0
+            && rightward == 0
+        {
+            if let Some(callbacks) = self.callbacks {
+                let sb_pushline = unsafe { (*callbacks).sb_pushline };
+                if let Some(pushline_fn) = sb_pushline {
+                    let count = downward.min(self.rows);
+                    let cols = self.cols as usize;
+                    let mut row_cells = vec![VTermScreenCell::default(); cols];
+                    for row in 0..count {
+                        for col in 0..self.cols {
+                            let mut cell = VTermScreenCell::default();
+                            self.get_cell(VTermPos { row, col }, &mut cell);
+                            row_cells[col as usize] = cell;
+                        }
+                        unsafe {
+                            pushline_fn(self.cols, row_cells.as_ptr(), self.cbdata);
+                        }
+                    }
+                }
+            }
+        }
+
         if self.damage_merge != VTermDamageSize::Scroll {
             // Perform internal scroll
             self.scroll_rect_internal(rect, downward, rightward);

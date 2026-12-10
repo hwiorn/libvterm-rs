@@ -58,6 +58,64 @@ const DHL_BOTTOM: i32 = 2;
 // VTermState handler methods
 // ============================================================================
 
+/// SIMD-accelerated scanner for contiguous printable ASCII bytes (`0x20..=0x7E`).
+/// Uses ARM64 NEON (16 bytes/iter), x86_64 SSE2 (16 bytes/iter), or 8-byte SWAR fallback.
+#[inline]
+fn scan_ascii_printable_simd(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        use std::arch::aarch64::*;
+        let lo = vdupq_n_u8(0x20);
+        let hi = vdupq_n_u8(0x7e);
+        while i + 16 <= len {
+            let v = vld1q_u8(bytes.as_ptr().add(i));
+            let ge_lo = vcgeq_u8(v, lo);
+            let le_hi = vcleq_u8(v, hi);
+            let ok = vandq_u8(ge_lo, le_hi);
+            // If all 16 lanes are 0xFF, vminvq_u8(ok) == 0xFF
+            if vminvq_u8(ok) == 0xff {
+                i += 16;
+            } else {
+                break;
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use std::arch::x86_64::*;
+        // Printable ASCII 0x20..=0x7E: (b ^ 0x80) in signed i8 is in [-96..-2]
+        // Equivalently: signed compare after bias: (b - 0x20) < 0x5F unsigned
+        let bias = _mm_set1_epi8(-128i8);
+        let lo_adj = _mm_set1_epi8((0x20u8.wrapping_sub(128)) as i8);
+        let hi_adj = _mm_set1_epi8((0x7eu8.wrapping_sub(128)) as i8);
+        while i + 16 <= len {
+            let v = _mm_loadu_si128(bytes.as_ptr().add(i) as *const __m128i);
+            let v_adj = _mm_add_epi8(v, bias);
+            let lt_lo = _mm_cmplt_epi8(v_adj, lo_adj);
+            let gt_hi = _mm_cmpgt_epi8(v_adj, hi_adj);
+            let bad = _mm_or_si128(lt_lo, gt_hi);
+            if _mm_movemask_epi8(bad) == 0 {
+                i += 16;
+            } else {
+                break;
+            }
+        }
+    }
+
+    while i < len {
+        let b = bytes[i];
+        if b < 0x20 || b >= 0x7f {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
 impl VTermState {
     // ========================================================================
     // Internal helper methods
@@ -266,6 +324,66 @@ impl VTermState {
             // Stop at control characters - let the parser handle them
             if b < 0x20 || b == 0x7f {
                 break;
+            }
+
+            // SIMD ASCII fast path: scan contiguous printable ASCII (0x20..=0x7E)
+            // and write directly without per-char Unicode width/combining lookups.
+            if b < 0x80 && !self.mode.insert {
+                let ascii_run = scan_ascii_printable_simd(&bytes[eaten..]);
+                if ascii_run > 0 {
+                    let mut run_pos = 0usize;
+                    while run_pos < ascii_run {
+                        let row_width = self.this_row_width();
+                        if self.at_phantom || self.pos.col >= row_width {
+                            self.linefeed();
+                            self.pos.col = 0;
+                            self.at_phantom = false;
+                            if let Some(ref mut lineinfo) = self.lineinfos[self.lineinfo_idx] {
+                                if (self.pos.row as usize) < lineinfo.len() {
+                                    lineinfo[self.pos.row as usize].continuation = 1;
+                                }
+                            }
+                        }
+                        let avail = (row_width - self.pos.col).max(1) as usize;
+                        let chunk_len = (ascii_run - run_pos).min(avail);
+                        let chunk = &bytes[eaten + run_pos..eaten + run_pos + chunk_len];
+                        let mut chars = [0u32; 6];
+                        let row = self.pos.row;
+                        let start_col = self.pos.col;
+                        for (idx, &ch) in chunk.iter().enumerate() {
+                            chars[0] = ch as u32;
+                            self.putglyph(
+                                &chars,
+                                1,
+                                VTermPos {
+                                    row,
+                                    col: start_col + idx as c_int,
+                                },
+                            );
+                        }
+                        let last_ch = chunk[chunk_len - 1] as u32;
+                        let last_col = start_col + (chunk_len as c_int) - 1;
+                        self.combine_chars.clear();
+                        self.combine_chars.push(last_ch);
+                        self.combine_pos = VTermPos { row, col: last_col };
+                        self.combine_width = 1;
+
+                        let next_col = start_col + chunk_len as c_int;
+                        if next_col >= row_width {
+                            if self.mode.autowrap {
+                                self.pos.col = row_width - 1;
+                                self.at_phantom = true;
+                            } else {
+                                self.pos.col = row_width - 1;
+                            }
+                        } else {
+                            self.pos.col = next_col;
+                        }
+                        run_pos += chunk_len;
+                    }
+                    eaten += ascii_run;
+                    continue;
+                }
             }
 
             // UTF-8 and ASCII handling

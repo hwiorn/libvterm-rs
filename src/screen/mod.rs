@@ -1141,15 +1141,30 @@ impl VTermScreen {
                 if let Some(pushline_fn) = sb_pushline {
                     let count = downward.min(self.rows);
                     let cols = self.cols as usize;
-                    let mut row_cells = vec![VTermScreenCell::default(); cols];
-                    for row in 0..count {
-                        for col in 0..self.cols {
-                            let mut cell = VTermScreenCell::default();
-                            self.get_cell(VTermPos { row, col }, &mut cell);
-                            row_cells[col as usize] = cell;
+                    if cols <= 256 {
+                        let mut stack_cells: [VTermScreenCell; 256] =
+                            std::array::from_fn(|_| VTermScreenCell::default());
+                        for row in 0..count {
+                            for col in 0..self.cols {
+                                let mut cell = VTermScreenCell::default();
+                                self.get_cell(VTermPos { row, col }, &mut cell);
+                                stack_cells[col as usize] = cell;
+                            }
+                            unsafe {
+                                pushline_fn(self.cols, stack_cells.as_ptr(), self.cbdata);
+                            }
                         }
-                        unsafe {
-                            pushline_fn(self.cols, row_cells.as_ptr(), self.cbdata);
+                    } else {
+                        let mut row_cells = vec![VTermScreenCell::default(); cols];
+                        for row in 0..count {
+                            for col in 0..self.cols {
+                                let mut cell = VTermScreenCell::default();
+                                self.get_cell(VTermPos { row, col }, &mut cell);
+                                row_cells[col as usize] = cell;
+                            }
+                            unsafe {
+                                pushline_fn(self.cols, row_cells.as_ptr(), self.cbdata);
+                            }
                         }
                     }
                 }

@@ -799,7 +799,7 @@ impl VTermState {
                     MouseProtocol::X10
                 };
             }
-            1047 => {
+            47 | 1047 => {
                 // Alternate screen buffer
                 self.settermprop_bool(VTermProp::AltScreen, val);
             }

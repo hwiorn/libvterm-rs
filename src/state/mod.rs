@@ -461,14 +461,14 @@ impl VTermState {
         let lineinfo_alt = vec![VTermLineInfo::default(); rows as usize];
 
         // Initialize encoding instances
-        let utf8_enc = vterm_lookup_encoding(VTermEncodingType::Utf8, b'u' as i8);
+        let utf8_enc = vterm_lookup_encoding(VTermEncodingType::Utf8, b'u' as std::os::raw::c_char);
         let encoding_utf8 = VTermEncodingInstance {
             enc: utf8_enc,
             data: [0; 16],
         };
 
         // Initialize GL/GR sets to US-ASCII (Single94 with 'B' designation)
-        let usascii_enc = vterm_lookup_encoding(VTermEncodingType::Single94, b'B' as i8);
+        let usascii_enc = vterm_lookup_encoding(VTermEncodingType::Single94, b'B' as std::os::raw::c_char);
         let encoding = [
             VTermEncodingInstance {
                 enc: usascii_enc,

@@ -1378,19 +1378,19 @@ impl VTermState {
                             let leader_ptr = if leader.is_empty() {
                                 std::ptr::null()
                             } else {
-                                leader.as_ptr() as *const i8
+                                leader.as_ptr() as *const std::os::raw::c_char
                             };
                             let intermed_ptr = if intermed.is_empty() {
                                 std::ptr::null()
                             } else {
-                                intermed.as_ptr() as *const i8
+                                intermed.as_ptr() as *const std::os::raw::c_char
                             };
                             if csi_fn(
                                 leader_ptr,
                                 args.as_ptr(),
                                 args.len() as c_int,
                                 intermed_ptr,
-                                command as i8,
+                                command as std::os::raw::c_char,
                                 self.fbdata,
                             ) != 0
                             {

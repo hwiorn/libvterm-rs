@@ -1851,19 +1851,19 @@ mod tests {
             let pos7 = VTermPos { row: 0, col: 7 };
             let mut cell = VTermScreenCell::default();
 
-            vterm_input_write(vt, b"Primary".as_ptr() as *const i8, 7);
+            vterm_input_write(vt, b"Primary".as_ptr() as *const std::os::raw::c_char, 7);
             vterm_screen_get_cell(screen, pos0, &mut cell);
             assert_eq!(cell.chars[0], b'P' as u32);
 
-            vterm_input_write(vt, b"\x1b[?1049h".as_ptr() as *const i8, 8);
+            vterm_input_write(vt, b"\x1b[?1049h".as_ptr() as *const std::os::raw::c_char, 8);
             vterm_screen_get_cell(screen, pos0, &mut cell);
             assert_eq!(cell.chars[0], 0);
 
-            vterm_input_write(vt, b"Alt".as_ptr() as *const i8, 3);
+            vterm_input_write(vt, b"Alt".as_ptr() as *const std::os::raw::c_char, 3);
             vterm_screen_get_cell(screen, pos7, &mut cell);
             assert_eq!(cell.chars[0], b'A' as u32);
 
-            vterm_input_write(vt, b"\x1b[?1049l".as_ptr() as *const i8, 8);
+            vterm_input_write(vt, b"\x1b[?1049l".as_ptr() as *const std::os::raw::c_char, 8);
             vterm_screen_get_cell(screen, pos0, &mut cell);
             assert_eq!(cell.chars[0], b'P' as u32);
 

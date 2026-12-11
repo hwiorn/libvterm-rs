@@ -1708,39 +1708,11 @@ fn dec_special_graphics(b: u8) -> u32 {
                     self.setpenattr_col(crate::pen::VTermAttr::Foreground, self.pen.fg);
                 }
                 38 => {
-                    // Extended foreground color
-                    i += 1;
-                    if i < args.len() {
-                        let subarg = csi_arg(args[i]);
-                        match subarg {
-                            2 => {
-                                // RGB
-                                if i + 3 < args.len() {
-                                    let r = csi_arg(args[i + 1]) as u8;
-                                    let g = csi_arg(args[i + 2]) as u8;
-                                    let b = csi_arg(args[i + 3]) as u8;
-                                    self.pen.fg = crate::color::VTermColor::rgb(r, g, b);
-                                    self.setpenattr_col(
-                                        crate::pen::VTermAttr::Foreground,
-                                        self.pen.fg,
-                                    );
-                                    i += 3;
-                                }
-                            }
-                            5 => {
-                                // Indexed
-                                if i + 1 < args.len() {
-                                    let idx = csi_arg(args[i + 1]) as u8;
-                                    self.pen.fg = crate::color::VTermColor::indexed(idx);
-                                    self.setpenattr_col(
-                                        crate::pen::VTermAttr::Foreground,
-                                        self.pen.fg,
-                                    );
-                                    i += 1;
-                                }
-                            }
-                            _ => {}
-                        }
+                    // Extended foreground color (supports both semicolon 38;2;R;G;B / 38;5;N
+                    // and ITU T.416 colon 38:2:cs:R:G:B / 38:2::R:G:B / 38:5:N)
+                    if let Some(color) = Self::parse_sgr_extended_color(args, &mut i) {
+                        self.pen.fg = color;
+                        self.setpenattr_col(crate::pen::VTermAttr::Foreground, self.pen.fg);
                     }
                 }
                 39 => {
@@ -1755,45 +1727,24 @@ fn dec_special_graphics(b: u8) -> u32 {
                     self.setpenattr_col(crate::pen::VTermAttr::Background, self.pen.bg);
                 }
                 48 => {
-                    // Extended background color
-                    i += 1;
-                    if i < args.len() {
-                        let subarg = csi_arg(args[i]);
-                        match subarg {
-                            2 => {
-                                // RGB
-                                if i + 3 < args.len() {
-                                    let r = csi_arg(args[i + 1]) as u8;
-                                    let g = csi_arg(args[i + 2]) as u8;
-                                    let b = csi_arg(args[i + 3]) as u8;
-                                    self.pen.bg = crate::color::VTermColor::rgb(r, g, b);
-                                    self.setpenattr_col(
-                                        crate::pen::VTermAttr::Background,
-                                        self.pen.bg,
-                                    );
-                                    i += 3;
-                                }
-                            }
-                            5 => {
-                                // Indexed
-                                if i + 1 < args.len() {
-                                    let idx = csi_arg(args[i + 1]) as u8;
-                                    self.pen.bg = crate::color::VTermColor::indexed(idx);
-                                    self.setpenattr_col(
-                                        crate::pen::VTermAttr::Background,
-                                        self.pen.bg,
-                                    );
-                                    i += 1;
-                                }
-                            }
-                            _ => {}
-                        }
+                    // Extended background color (semicolon & ITU T.416 colon forms)
+                    if let Some(color) = Self::parse_sgr_extended_color(args, &mut i) {
+                        self.pen.bg = color;
+                        self.setpenattr_col(crate::pen::VTermAttr::Background, self.pen.bg);
                     }
                 }
                 49 => {
                     // Default background
                     self.pen.bg = self.default_bg;
                     self.setpenattr_col(crate::pen::VTermAttr::Background, self.pen.bg);
+                }
+                58 => {
+                    // Extended underline color — consume its parameters cleanly so trailing
+                    // 0 components (e.g., 58;2;255;0;0) are never misparsed as SGR 0 reset.
+                    let _ = Self::parse_sgr_extended_color(args, &mut i);
+                }
+                59 => {
+                    // Default underline color (no-op on C ABI pen)
                 }
                 73 => {
                     // Superscript
@@ -1826,6 +1777,85 @@ fn dec_special_graphics(b: u8) -> u32 {
             }
 
             i += 1;
+        }
+    }
+
+    /// Parse SGR 38/48/58 extended color parameters in both semicolon (`38;2;R;G;B`, `38;5;N`)
+    /// and ITU T.416 colon (`38:2:cs:R:G:B`, `38:2::R:G:B`, `38:2:R:G:B`, `38:5:N`) formats.
+    /// Advances `*i` to the last consumed argument index.
+    fn parse_sgr_extended_color(args: &[i64], i: &mut usize) -> Option<crate::color::VTermColor> {
+        let is_colon_form = (args[*i] as u32 & crate::vterm::CSI_ARG_FLAG_MORE) != 0;
+        if is_colon_form {
+            // Collect the full colon-chained subparameter group starting after args[*i]
+            let start = *i + 1;
+            let mut end = start;
+            while end < args.len() {
+                let more = (args[end] as u32 & crate::vterm::CSI_ARG_FLAG_MORE) != 0;
+                end += 1;
+                if !more {
+                    break;
+                }
+            }
+            if end > start {
+                *i = end - 1;
+            }
+            let sub = &args[start..end];
+            if sub.is_empty() {
+                return None;
+            }
+            match csi_arg(sub[0]) {
+                2 => {
+                    // ITU T.416: 2:cs:R:G:B (len >= 5) or shorthand 2:R:G:B (len == 4)
+                    if sub.len() >= 5 {
+                        let r = csi_arg(sub[2]) as u8;
+                        let g = csi_arg(sub[3]) as u8;
+                        let b = csi_arg(sub[4]) as u8;
+                        return Some(crate::color::VTermColor::rgb(r, g, b));
+                    } else if sub.len() == 4 {
+                        let r = csi_arg(sub[1]) as u8;
+                        let g = csi_arg(sub[2]) as u8;
+                        let b = csi_arg(sub[3]) as u8;
+                        return Some(crate::color::VTermColor::rgb(r, g, b));
+                    }
+                    None
+                }
+                5 => {
+                    if sub.len() >= 2 {
+                        let idx = csi_arg(sub[1]) as u8;
+                        return Some(crate::color::VTermColor::indexed(idx));
+                    }
+                    None
+                }
+                _ => None,
+            }
+        } else {
+            // Legacy semicolon form: 38;2;R;G;B or 38;5;N
+            if *i + 1 >= args.len() {
+                return None;
+            }
+            *i += 1;
+            let subarg = csi_arg(args[*i]);
+            match subarg {
+                2 => {
+                    if *i + 3 < args.len() {
+                        let r = csi_arg(args[*i + 1]) as u8;
+                        let g = csi_arg(args[*i + 2]) as u8;
+                        let b = csi_arg(args[*i + 3]) as u8;
+                        *i += 3;
+                        return Some(crate::color::VTermColor::rgb(r, g, b));
+                    }
+                    None
+                }
+                5 => {
+                    if *i + 1 < args.len() {
+                        let idx = csi_arg(args[*i + 1]) as u8;
+                        *i += 1;
+                        return Some(crate::color::VTermColor::indexed(idx));
+                    }
+                    None
+                }
+                _ => None,
+            }
         }
     }
 

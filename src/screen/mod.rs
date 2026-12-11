@@ -1073,6 +1073,31 @@ impl VTermScreen {
         let dwl = info.dwl != 0;
         let dhl = info.dhl as u8;
 
+        let mut damage_start_col = pos.col;
+        let mut damage_end_col = (pos.col + width).min(self.cols);
+
+        // If overwriting a continuation cell of an existing wide character,
+        // clear the leading cell (and any intermediate continuation cells) to blank.
+        let overwriting_cont = self
+            .get_cell_internal(pos.row, pos.col)
+            .is_some_and(|c| c.chars[0] == u32::MAX);
+        if overwriting_cont && pos.col > 0 {
+            let mut clear_col = pos.col - 1;
+            loop {
+                let is_cont = self
+                    .get_cell_internal(pos.row, clear_col)
+                    .is_some_and(|c| c.chars[0] == u32::MAX);
+                if let Some(c) = self.get_cell_internal_mut(pos.row, clear_col) {
+                    c.chars[0] = 0;
+                }
+                damage_start_col = clear_col;
+                if !is_cont || clear_col == 0 {
+                    break;
+                }
+                clear_col -= 1;
+            }
+        }
+
         if let Some(cell) = self.get_cell_internal_mut(pos.row, pos.col) {
             let mut i = 0;
             while i < VTERM_MAX_CHARS_PER_CELL {
@@ -1101,11 +1126,28 @@ impl VTermScreen {
             }
         }
 
+        // If the newly written glyph was narrower than a previous wide character at this
+        // position, clear any orphaned trailing continuation cells (`u32::MAX`) to blank.
+        let mut trail_col = pos.col + width;
+        while trail_col < self.cols {
+            let is_cont = self
+                .get_cell_internal(pos.row, trail_col)
+                .is_some_and(|c| c.chars[0] == u32::MAX);
+            if !is_cont {
+                break;
+            }
+            if let Some(c) = self.get_cell_internal_mut(pos.row, trail_col) {
+                c.chars[0] = 0;
+            }
+            trail_col += 1;
+            damage_end_col = trail_col;
+        }
+
         let rect = VTermRect {
             start_row: pos.row,
             end_row: pos.row + 1,
-            start_col: pos.col,
-            end_col: pos.col + width,
+            start_col: damage_start_col,
+            end_col: damage_end_col,
         };
         self.damage_rect(rect);
 
@@ -1260,7 +1302,25 @@ impl VTermScreen {
                 }
             } else {
                 for row in start_row..end_row {
+                    // Clear leading half of a wide char split at start_col
+                    if start_col > 0 && buffer.get(row, start_col).chars[0] == u32::MAX {
+                        let mut c = start_col - 1;
+                        loop {
+                            let is_cont = buffer.get(row, c).chars[0] == u32::MAX;
+                            buffer.get_mut(row, c).chars[0] = 0;
+                            if !is_cont || c == 0 {
+                                break;
+                            }
+                            c -= 1;
+                        }
+                    }
                     buffer.clear_row_range(row, start_col, end_col, &erase_pen);
+                    // Clear orphaned trailing continuation cells after end_col
+                    let mut c = end_col;
+                    while c < self.cols as usize && buffer.get(row, c).chars[0] == u32::MAX {
+                        buffer.get_mut(row, c).chars[0] = 0;
+                        c += 1;
+                    }
                 }
             }
         }

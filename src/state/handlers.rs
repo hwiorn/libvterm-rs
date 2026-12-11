@@ -1223,6 +1223,10 @@ fn dec_special_graphics(b: u8) -> u32 {
                 if self.mode.origin {
                     self.pos.row += self.scrollregion_top;
                     self.pos.col += self.scrollregion_left();
+                    let max_row = (self.scrollregion_bottom() - 1).max(self.scrollregion_top);
+                    let max_col = (self.scrollregion_right() - 1).max(self.scrollregion_left());
+                    self.pos.row = self.pos.row.min(max_row);
+                    self.pos.col = self.pos.col.min(max_col);
                 }
                 self.at_phantom = false;
             }
@@ -1344,22 +1348,25 @@ fn dec_special_graphics(b: u8) -> u32 {
                 // REP - Repeat
                 let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
                 let row_width = self.this_row_width();
-                let target_col = (self.pos.col + count as c_int).min(row_width);
-
-                // Copy to stack array once before loop to avoid repeated heap allocations
-                let mut chars = [0u32; 16];
                 let len = self.combine_chars.len().min(16);
-                chars[..len].copy_from_slice(&self.combine_chars[..len]);
                 let width = self.combine_width;
 
-                while self.pos.col < target_col {
-                    self.putglyph(&chars[..len], width, self.pos);
-                    self.pos.col += width;
-                }
+                // Guard against combine_width <= 0 (e.g. REP before any printable char or after
+                // RIS / zero-width char), which would otherwise spin forever in `pos.col += 0`.
+                if len > 0 && width > 0 {
+                    let target_col = self.pos.col.saturating_add(count as c_int).min(row_width);
+                    let mut chars = [0u32; 16];
+                    chars[..len].copy_from_slice(&self.combine_chars[..len]);
 
-                if self.pos.col + self.combine_width >= row_width && self.mode.autowrap {
-                    self.at_phantom = true;
-                    cancel_phantom = false;
+                    while self.pos.col < target_col {
+                        self.putglyph(&chars[..len], width, self.pos);
+                        self.pos.col += width;
+                    }
+
+                    if self.pos.col + width >= row_width && self.mode.autowrap {
+                        self.at_phantom = true;
+                        cancel_phantom = false;
+                    }
                 }
             }
             0x63 => {
@@ -1403,6 +1410,10 @@ fn dec_special_graphics(b: u8) -> u32 {
                 if self.mode.origin {
                     self.pos.row += self.scrollregion_top;
                     self.pos.col += self.scrollregion_left();
+                    let max_row = (self.scrollregion_bottom() - 1).max(self.scrollregion_top);
+                    let max_col = (self.scrollregion_right() - 1).max(self.scrollregion_left());
+                    self.pos.row = self.pos.row.min(max_row);
+                    self.pos.col = self.pos.col.min(max_col);
                 }
                 self.at_phantom = false;
             }

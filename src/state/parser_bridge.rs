@@ -87,6 +87,13 @@ unsafe extern "C" fn on_escape(bytes: *const c_char, len: usize, user: *mut c_vo
         b'c' => {
             // RIS - Reset to Initial State
             state.reset(true);
+            let full = crate::types::VTermRect {
+                start_row: 0,
+                end_row: state.rows,
+                start_col: 0,
+                end_col: state.cols,
+            };
+            state.erase(full, false);
             1
         }
         b'n' => {

@@ -1198,24 +1198,7 @@ impl VTermScreen {
             }
 
             // Damage the erased area
-            if downward > 0 {
-                let erase_rect = VTermRect {
-                    start_row: rect.end_row - downward,
-                    end_row: rect.end_row,
-                    start_col: rect.start_col,
-                    end_col: rect.end_col,
-                };
-                self.damage_rect(erase_rect);
-            } else if downward < 0 {
-                let erase_rect = VTermRect {
-                    start_row: rect.start_row,
-                    end_row: rect.start_row - downward,
-                    start_col: rect.start_col,
-                    end_col: rect.end_col,
-                };
-                self.damage_rect(erase_rect);
-            }
-            if rightward != 0 {
+            if downward != 0 || rightward != 0 {
                 self.damage_rect(rect);
             }
 

@@ -400,6 +400,7 @@ pub struct VTermState {
     pub(crate) gl_set: c_int,
     pub(crate) gr_set: c_int,
     pub(crate) gsingle_set: c_int,
+    pub(crate) g_is_dec_graphics: [bool; 4],
 
     /// Pen state
     pub(crate) pen: VTermPen,
@@ -523,6 +524,7 @@ impl VTermState {
             gl_set: 0,
             gr_set: 2,
             gsingle_set: -1,
+            g_is_dec_graphics: [false; 4],
             pen: VTermPen::default(),
             default_fg,
             default_bg,
@@ -617,6 +619,7 @@ impl VTermState {
         self.gl_set = 0;
         self.gr_set = 2;
         self.gsingle_set = -1;
+        self.g_is_dec_graphics = [false; 4];
 
         // Reset pen
         self.pen = VTermPen::default();

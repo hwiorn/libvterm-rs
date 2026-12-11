@@ -114,6 +114,16 @@ unsafe extern "C" fn on_escape(bytes: *const c_char, len: usize, user: *mut c_vo
             state.gr_set = 3;
             1
         }
+        b'(' | b')' | b'*' | b'+' if len == 2 => {
+            let slot = match seq[0] {
+                b'(' => 0,
+                b')' => 1,
+                b'*' => 2,
+                _ => 3,
+            };
+            state.g_is_dec_graphics[slot] = seq[1] == b'0';
+            2
+        }
         b'#' if len == 2 => {
             match seq[1] {
                 b'3' => {

@@ -314,6 +314,44 @@ impl VTermState {
         }
     }
 
+#[inline]
+fn dec_special_graphics(b: u8) -> u32 {
+    match b {
+        0x60 => 0x25C6, // ◆
+        0x61 => 0x2592, // ▒
+        0x62 => 0x2409, // ␉
+        0x63 => 0x240C, // ␌
+        0x64 => 0x240D, // ␍
+        0x65 => 0x240A, // ␊
+        0x66 => 0x00B0, // °
+        0x67 => 0x00B1, // ±
+        0x68 => 0x2424, // ␤
+        0x69 => 0x240B, // ␋
+        0x6A => 0x2518, // ┘
+        0x6B => 0x2510, // ┐
+        0x6C => 0x250C, // ┌
+        0x6D => 0x2514, // └
+        0x6E => 0x253C, // ┼
+        0x6F => 0x23BA, // ⎺
+        0x70 => 0x23BB, // ⎻
+        0x71 => 0x2500, // ─
+        0x72 => 0x23BC, // ⎼
+        0x73 => 0x23BD, // ⎽
+        0x74 => 0x251C, // ├
+        0x75 => 0x2524, // ┤
+        0x76 => 0x2534, // ┴
+        0x77 => 0x252C, // ┬
+        0x78 => 0x2502, // │
+        0x79 => 0x2264, // ≤
+        0x7A => 0x2265, // ≥
+        0x7B => 0x03C0, // π
+        0x7C => 0x2260, // ≠
+        0x7D => 0x00A3, // £
+        0x7E => 0x00B7, // ·
+        _ => b as u32,
+    }
+}
+
     pub fn on_text(&mut self, bytes: &[u8]) -> usize {
         let oldpos = self.pos;
         let mut eaten = 0;
@@ -350,8 +388,16 @@ impl VTermState {
                         let mut chars = [0u32; 6];
                         let row = self.pos.row;
                         let start_col = self.pos.col;
+                        let dec_gfx = self.g_is_dec_graphics
+                            .get(self.gl_set as usize)
+                            .copied()
+                            .unwrap_or(false);
                         for (idx, &ch) in chunk.iter().enumerate() {
-                            chars[0] = ch as u32;
+                            chars[0] = if dec_gfx {
+                                Self::dec_special_graphics(ch)
+                            } else {
+                                ch as u32
+                            };
                             self.putglyph(
                                 &chars,
                                 1,
@@ -361,7 +407,11 @@ impl VTermState {
                                 },
                             );
                         }
-                        let last_ch = chunk[chunk_len - 1] as u32;
+                        let last_ch = if dec_gfx {
+                            Self::dec_special_graphics(chunk[chunk_len - 1])
+                        } else {
+                            chunk[chunk_len - 1] as u32
+                        };
                         let last_col = start_col + (chunk_len as c_int) - 1;
                         self.combine_chars.clear();
                         self.combine_chars.push(last_ch);

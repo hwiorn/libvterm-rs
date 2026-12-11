@@ -381,17 +381,30 @@ fn dec_special_graphics(b: u8) -> u32 {
                     self.utf8_len = 0;
                     self.utf8_expected = 0;
                     match expected {
-                        2 => ((buf[0] as u32 & 0x1F) << 6) | (buf[1] as u32 & 0x3F),
+                        2 => {
+                            let cp = ((buf[0] as u32 & 0x1F) << 6) | (buf[1] as u32 & 0x3F);
+                            if cp < 0x80 { 0xFFFD } else { cp }
+                        }
                         3 => {
-                            ((buf[0] as u32 & 0x0F) << 12)
+                            let cp = ((buf[0] as u32 & 0x0F) << 12)
                                 | ((buf[1] as u32 & 0x3F) << 6)
-                                | (buf[2] as u32 & 0x3F)
+                                | (buf[2] as u32 & 0x3F);
+                            if cp < 0x800 || (0xD800..=0xDFFF).contains(&cp) {
+                                0xFFFD
+                            } else {
+                                cp
+                            }
                         }
                         4 => {
-                            ((buf[0] as u32 & 0x07) << 18)
+                            let cp = ((buf[0] as u32 & 0x07) << 18)
                                 | ((buf[1] as u32 & 0x3F) << 12)
                                 | ((buf[2] as u32 & 0x3F) << 6)
-                                | (buf[3] as u32 & 0x3F)
+                                | (buf[3] as u32 & 0x3F);
+                            if !(0x10000..=0x10FFFF).contains(&cp) {
+                                0xFFFD
+                            } else {
+                                cp
+                            }
                         }
                         _ => continue,
                     }
@@ -476,10 +489,10 @@ fn dec_special_graphics(b: u8) -> u32 {
             } else if b < 0x80 {
                 eaten += 1;
                 b as u32
-            } else if b < 0xC0 {
-                // Invalid UTF-8 continuation byte
+            } else if b < 0xC2 {
+                // Invalid UTF-8 continuation byte (0x80..0xBF) or overlong 2-byte lead (0xC0..0xC1)
                 eaten += 1;
-                continue;
+                0xFFFD
             } else if b < 0xE0 {
                 // 2-byte UTF-8
                 if eaten + 1 >= bytes.len() {
@@ -492,10 +505,11 @@ fn dec_special_graphics(b: u8) -> u32 {
                 let c1 = bytes[eaten + 1];
                 if (c1 & 0xC0) != 0x80 {
                     eaten += 1;
-                    continue;
+                    0xFFFD
+                } else {
+                    eaten += 2;
+                    ((b as u32 & 0x1F) << 6) | (c1 as u32 & 0x3F)
                 }
-                eaten += 2;
-                ((b as u32 & 0x1F) << 6) | (c1 as u32 & 0x3F)
             } else if b < 0xF0 {
                 // 3-byte UTF-8
                 let rem = bytes.len() - eaten;
@@ -518,11 +532,18 @@ fn dec_special_graphics(b: u8) -> u32 {
                 let c2 = bytes[eaten + 2];
                 if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 {
                     eaten += 1;
-                    continue;
+                    0xFFFD
+                } else {
+                    eaten += 3;
+                    let cp =
+                        ((b as u32 & 0x0F) << 12) | ((c1 as u32 & 0x3F) << 6) | (c2 as u32 & 0x3F);
+                    if cp < 0x800 || (0xD800..=0xDFFF).contains(&cp) {
+                        0xFFFD
+                    } else {
+                        cp
+                    }
                 }
-                eaten += 3;
-                ((b as u32 & 0x0F) << 12) | ((c1 as u32 & 0x3F) << 6) | (c2 as u32 & 0x3F)
-            } else if b < 0xF8 {
+            } else if b < 0xF5 {
                 // 4-byte UTF-8
                 let rem = bytes.len() - eaten;
                 if rem < 4 {
@@ -549,17 +570,23 @@ fn dec_special_graphics(b: u8) -> u32 {
                 let c3 = bytes[eaten + 3];
                 if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80 {
                     eaten += 1;
-                    continue;
+                    0xFFFD
+                } else {
+                    eaten += 4;
+                    let cp = ((b as u32 & 0x07) << 18)
+                        | ((c1 as u32 & 0x3F) << 12)
+                        | ((c2 as u32 & 0x3F) << 6)
+                        | (c3 as u32 & 0x3F);
+                    if !(0x10000..=0x10FFFF).contains(&cp) {
+                        0xFFFD
+                    } else {
+                        cp
+                    }
                 }
-                eaten += 4;
-                ((b as u32 & 0x07) << 18)
-                    | ((c1 as u32 & 0x3F) << 12)
-                    | ((c2 as u32 & 0x3F) << 6)
-                    | (c3 as u32 & 0x3F)
             } else {
-                // Invalid UTF-8
+                // Invalid UTF-8 (0xF5..0xFF)
                 eaten += 1;
-                continue;
+                0xFFFD
             };
 
             let width = crate::unicode::vterm_unicode_width(codepoint);

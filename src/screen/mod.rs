@@ -223,12 +223,16 @@ pub struct VTermScreenCell {
 
 impl Default for VTermScreenCell {
     fn default() -> Self {
+        let mut fg = VTermColor::default();
+        fg.set_default_fg();
+        let mut bg = VTermColor::default();
+        bg.set_default_bg();
         Self {
             chars: [0; VTERM_MAX_CHARS_PER_CELL],
             width: 1,
             attrs: VTermScreenCellAttrs::default(),
-            fg: VTermColor::default(),
-            bg: VTermColor::default(),
+            fg,
+            bg,
         }
     }
 }
@@ -253,11 +257,21 @@ impl Default for VTermScreenCell {
 /// - Bit 16:     protected_cell (1 bit)
 /// - Bit 17:     dwl (1 bit)
 /// - Bits 18-19: dhl (2 bits, 0-3)
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct ScreenPen {
     fg: VTermColor,
     bg: VTermColor,
     attrs: u32,
+}
+
+impl Default for ScreenPen {
+    fn default() -> Self {
+        let mut fg = VTermColor::default();
+        fg.set_default_fg();
+        let mut bg = VTermColor::default();
+        bg.set_default_bg();
+        Self { fg, bg, attrs: 0 }
+    }
 }
 
 impl ScreenPen {

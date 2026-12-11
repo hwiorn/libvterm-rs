@@ -361,12 +361,49 @@ fn dec_special_graphics(b: u8) -> u32 {
 
             // Stop at control characters - let the parser handle them
             if b < 0x20 || b == 0x7f {
+                self.utf8_len = 0;
+                self.utf8_expected = 0;
                 break;
             }
 
-            // SIMD ASCII fast path: scan contiguous printable ASCII (0x20..=0x7E)
-            // and write directly without per-char Unicode width/combining lookups.
-            if b < 0x80 && !self.mode.insert {
+            // Complete any partial UTF-8 sequence carried over from a previous chunk
+            let codepoint = if self.utf8_len > 0 {
+                if (b & 0xC0) == 0x80 {
+                    let idx = self.utf8_len as usize;
+                    self.utf8_buf[idx] = b;
+                    self.utf8_len += 1;
+                    eaten += 1;
+                    if self.utf8_len < self.utf8_expected {
+                        continue;
+                    }
+                    let expected = self.utf8_expected;
+                    let buf = self.utf8_buf;
+                    self.utf8_len = 0;
+                    self.utf8_expected = 0;
+                    match expected {
+                        2 => ((buf[0] as u32 & 0x1F) << 6) | (buf[1] as u32 & 0x3F),
+                        3 => {
+                            ((buf[0] as u32 & 0x0F) << 12)
+                                | ((buf[1] as u32 & 0x3F) << 6)
+                                | (buf[2] as u32 & 0x3F)
+                        }
+                        4 => {
+                            ((buf[0] as u32 & 0x07) << 18)
+                                | ((buf[1] as u32 & 0x3F) << 12)
+                                | ((buf[2] as u32 & 0x3F) << 6)
+                                | (buf[3] as u32 & 0x3F)
+                        }
+                        _ => continue,
+                    }
+                } else {
+                    // Broken UTF-8 prefix: discard buffered bytes and re-process current byte
+                    self.utf8_len = 0;
+                    self.utf8_expected = 0;
+                    continue;
+                }
+            } else if b < 0x80 && !self.mode.insert {
+                // SIMD ASCII fast path: scan contiguous printable ASCII (0x20..=0x7E)
+                // and write directly without per-char Unicode width/combining lookups.
                 let ascii_run = scan_ascii_printable_simd(&bytes[eaten..]);
                 if ascii_run > 0 {
                     let mut run_pos = 0usize;
@@ -434,10 +471,9 @@ fn dec_special_graphics(b: u8) -> u32 {
                     eaten += ascii_run;
                     continue;
                 }
-            }
-
-            // UTF-8 and ASCII handling
-            let codepoint = if b < 0x80 {
+                eaten += 1;
+                b as u32
+            } else if b < 0x80 {
                 eaten += 1;
                 b as u32
             } else if b < 0xC0 {
@@ -447,7 +483,11 @@ fn dec_special_graphics(b: u8) -> u32 {
             } else if b < 0xE0 {
                 // 2-byte UTF-8
                 if eaten + 1 >= bytes.len() {
-                    break;
+                    self.utf8_buf[0] = b;
+                    self.utf8_len = 1;
+                    self.utf8_expected = 2;
+                    eaten += 1;
+                    continue;
                 }
                 let c1 = bytes[eaten + 1];
                 if (c1 & 0xC0) != 0x80 {
@@ -458,8 +498,21 @@ fn dec_special_graphics(b: u8) -> u32 {
                 ((b as u32 & 0x1F) << 6) | (c1 as u32 & 0x3F)
             } else if b < 0xF0 {
                 // 3-byte UTF-8
-                if eaten + 2 >= bytes.len() {
-                    break;
+                let rem = bytes.len() - eaten;
+                if rem < 3 {
+                    self.utf8_buf[0] = b;
+                    if rem == 2 {
+                        let c1 = bytes[eaten + 1];
+                        if (c1 & 0xC0) != 0x80 {
+                            eaten += 1;
+                            continue;
+                        }
+                        self.utf8_buf[1] = c1;
+                    }
+                    self.utf8_len = rem as u8;
+                    self.utf8_expected = 3;
+                    eaten += rem;
+                    continue;
                 }
                 let c1 = bytes[eaten + 1];
                 let c2 = bytes[eaten + 2];
@@ -471,8 +524,25 @@ fn dec_special_graphics(b: u8) -> u32 {
                 ((b as u32 & 0x0F) << 12) | ((c1 as u32 & 0x3F) << 6) | (c2 as u32 & 0x3F)
             } else if b < 0xF8 {
                 // 4-byte UTF-8
-                if eaten + 3 >= bytes.len() {
-                    break;
+                let rem = bytes.len() - eaten;
+                if rem < 4 {
+                    self.utf8_buf[0] = b;
+                    let mut valid = true;
+                    for k in 1..rem {
+                        if (bytes[eaten + k] & 0xC0) != 0x80 {
+                            valid = false;
+                            break;
+                        }
+                        self.utf8_buf[k] = bytes[eaten + k];
+                    }
+                    if !valid {
+                        eaten += 1;
+                        continue;
+                    }
+                    self.utf8_len = rem as u8;
+                    self.utf8_expected = 4;
+                    eaten += rem;
+                    continue;
                 }
                 let c1 = bytes[eaten + 1];
                 let c2 = bytes[eaten + 2];

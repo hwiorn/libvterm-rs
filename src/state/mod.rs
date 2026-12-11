@@ -429,6 +429,11 @@ pub struct VTermState {
 
     /// Graphics protocol handling
     pub(crate) graphics: GraphicsState,
+
+    /// Streaming UTF-8 partial sequence buffer across chunk boundaries
+    pub(crate) utf8_buf: [u8; 4],
+    pub(crate) utf8_len: u8,
+    pub(crate) utf8_expected: u8,
 }
 
 impl VTermState {
@@ -535,6 +540,9 @@ impl VTermState {
             tmp: TempState::default(),
             selection: SelectionInfo::default(),
             graphics: GraphicsState::new(),
+            utf8_buf: [0; 4],
+            utf8_len: 0,
+            utf8_expected: 0,
         }
     }
 

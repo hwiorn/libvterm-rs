@@ -1161,15 +1161,25 @@ fn dec_special_graphics(b: u8) -> u32 {
                 }
             }
             0x41 => {
-                // CUU - Cursor Up
+                // CUU - Cursor Up (stops at scrollregion_top if cursor started inside margins)
                 let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
-                self.pos.row -= count as c_int;
+                let top = self.scrollregion_top;
+                if self.pos.row >= top {
+                    self.pos.row = (self.pos.row - count as c_int).max(top);
+                } else {
+                    self.pos.row = (self.pos.row - count as c_int).max(0);
+                }
                 self.at_phantom = false;
             }
             0x42 => {
-                // CUD - Cursor Down
+                // CUD - Cursor Down (stops at scrollregion_bottom - 1 if cursor started inside margins)
                 let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
-                self.pos.row += count as c_int;
+                let bottom = self.scrollregion_bottom();
+                if self.pos.row < bottom {
+                    self.pos.row = (self.pos.row + count as c_int).min(bottom - 1);
+                } else {
+                    self.pos.row = (self.pos.row + count as c_int).min(self.rows - 1);
+                }
                 self.at_phantom = false;
             }
             0x43 => {

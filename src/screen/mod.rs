@@ -1215,6 +1215,9 @@ impl VTermScreen {
                 };
                 self.damage_rect(erase_rect);
             }
+            if rightward != 0 {
+                self.damage_rect(rect);
+            }
 
             return true;
         }

@@ -745,6 +745,19 @@ fn dec_special_graphics(b: u8) -> u32 {
             self.settermprop_int(VTermProp::CursorShape, self.saved.cursor_shape as c_int);
 
             self.pen = self.saved.pen.clone();
+            // Propagate restored SGR pen attributes to screen callbacks
+            self.setpenattr_bool(crate::pen::VTermAttr::Bold, self.pen.bold);
+            self.setpenattr_bool(crate::pen::VTermAttr::Small, self.pen.small);
+            self.setpenattr_int(crate::pen::VTermAttr::Underline, self.pen.underline as c_int);
+            self.setpenattr_bool(crate::pen::VTermAttr::Italic, self.pen.italic);
+            self.setpenattr_bool(crate::pen::VTermAttr::Blink, self.pen.blink);
+            self.setpenattr_bool(crate::pen::VTermAttr::Reverse, self.pen.reverse);
+            self.setpenattr_bool(crate::pen::VTermAttr::Conceal, self.pen.conceal);
+            self.setpenattr_bool(crate::pen::VTermAttr::Strike, self.pen.strike);
+            self.setpenattr_int(crate::pen::VTermAttr::Font, self.pen.font as c_int);
+            self.setpenattr_int(crate::pen::VTermAttr::Baseline, self.pen.baseline as c_int);
+            self.setpenattr_col(crate::pen::VTermAttr::Foreground, self.pen.fg);
+            self.setpenattr_col(crate::pen::VTermAttr::Background, self.pen.bg);
 
             self.update_cursor(&oldpos, true);
         }

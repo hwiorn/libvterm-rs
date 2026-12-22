@@ -1182,11 +1182,11 @@ impl VTermScreen {
 
     /// Handle scrollrect callback from state layer
     pub fn scrollrect(&mut self, rect: VTermRect, downward: c_int, rightward: c_int) -> bool {
-        // Emit scrollback push callbacks for full-screen upward scrolls on the primary screen
+        // Emit scrollback push callbacks for upward scrolls from the top of the primary screen,
+        // also above a bottom margin (e.g. a status line), like xterm does,
         // BEFORE scroll_rect_internal rotates/clears the evicted rows.
         if self.buffer_idx == 0
             && rect.start_row == 0
-            && rect.end_row == self.rows
             && rect.start_col == 0
             && rect.end_col == self.cols
             && downward > 0
@@ -1195,7 +1195,7 @@ impl VTermScreen {
             if let Some(callbacks) = self.callbacks {
                 let sb_pushline = unsafe { (*callbacks).sb_pushline };
                 if let Some(pushline_fn) = sb_pushline {
-                    let count = downward.min(self.rows);
+                    let count = downward.min(rect.end_row);
                     let cols = self.cols as usize;
                     if cols <= 256 {
                         let mut stack_cells: [VTermScreenCell; 256] =

@@ -1458,8 +1458,9 @@ fn dec_special_graphics(b: u8) -> u32 {
                 }
             }
             0x6d => {
-                // SGR - Select Graphic Rendition
+                // SGR - Select Graphic Rendition. A pending wrap survives it.
                 self.handle_sgr(args);
+                cancel_phantom = false;
             }
             0x6e => {
                 // DSR - Device Status Report / CPR - Cursor Position Report
@@ -1492,6 +1493,10 @@ fn dec_special_graphics(b: u8) -> u32 {
                     args.get(1).copied().unwrap_or(CSI_ARG_MISSING),
                     self.rows as i64,
                 );
+                // An empty region is ignored; scrolling one would panic.
+                if top < 1 || top >= bottom.min(self.rows as i64) {
+                    return true;
+                }
 
                 self.scrollregion_top = (top - 1) as c_int;
                 self.scrollregion_bottom = if bottom as c_int >= self.rows {
@@ -1515,6 +1520,9 @@ fn dec_special_graphics(b: u8) -> u32 {
                         args.get(1).copied().unwrap_or(CSI_ARG_MISSING),
                         self.cols as i64,
                     );
+                    if left < 1 || left >= right.min(self.cols as i64) {
+                        return true;
+                    }
 
                     self.scrollregion_left = (left - 1) as c_int;
                     self.scrollregion_right = if right as c_int >= self.cols {
@@ -2154,6 +2162,31 @@ mod tests {
         // Test foreground color
         state.on_csi(b"", &[31], 1, b"", b'm'); // Red
         assert!(state.pen.fg.is_indexed());
+    }
+
+    #[test]
+    fn test_sgr_keeps_pending_wrap() {
+        let mut state = VTermState::new(std::ptr::null_mut(), 4, 5);
+        state.on_text(b"abcde");
+        assert!(state.at_phantom);
+        state.on_csi(b"", &[31], 1, b"", b'm');
+        assert!(state.at_phantom);
+        state.on_text(b"f");
+        assert_eq!((state.pos.row, state.pos.col), (1, 1));
+    }
+
+    #[test]
+    fn test_empty_margins_are_ignored() {
+        let mut state = VTermState::new(std::ptr::null_mut(), 5, 20);
+        for args in [[10, 20], [3, 3], [4, 2]] {
+            state.on_csi(b"", &args, 2, b"", b'r');
+            assert_eq!((state.scrollregion_top, state.scrollregion_bottom), (0, -1));
+        }
+        state.mode.leftrightmargin = true;
+        state.on_csi(b"", &[30, 40], 2, b"", b's');
+        assert_eq!((state.scrollregion_left, state.scrollregion_right), (0, -1));
+        state.on_csi(b"", &[2, 4], 2, b"", b'r');
+        assert_eq!((state.scrollregion_top, state.scrollregion_bottom), (1, 4));
     }
 
     #[test]

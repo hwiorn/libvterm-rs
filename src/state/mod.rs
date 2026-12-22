@@ -158,6 +158,9 @@ pub struct VTermLineInfo {
 pub struct VTermStateFields {
     pub pos: VTermPos,
     pub lineinfos: [*mut VTermLineInfo; 2],
+    /// Set by the callee if `pos` and `lineinfos` are those of rewrapped text. A
+    /// column equal to the width then means that the next character wraps.
+    pub reflowed: c_int,
 }
 
 impl Default for VTermStateFields {
@@ -165,6 +168,7 @@ impl Default for VTermStateFields {
         Self {
             pos: VTermPos::default(),
             lineinfos: [ptr::null_mut(), ptr::null_mut()],
+            reflowed: 0,
         }
     }
 }

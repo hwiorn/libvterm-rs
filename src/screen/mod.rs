@@ -429,6 +429,8 @@ impl ScreenPen {
 // Internal Screen Cell
 // ============================================================================
 
+mod reflow;
+
 /// Internal screen cell representation
 #[derive(Clone, Copy)]
 struct ScreenCell {
@@ -915,25 +917,26 @@ impl VTermScreen {
             None => return false,
         };
 
-        // Copy chars
-        cell.chars = internal.chars;
+        let next = self.get_cell_internal(pos.row, pos.col + 1);
+        self.export_cell(internal, next, cell);
+        true
+    }
 
-        // Calculate width by checking if next cell is a continuation
-        if internal.chars[0] == u32::MAX {
-            cell.width = 0; // Continuation cell
-        } else if pos.col < self.cols - 1 {
-            if let Some(next_cell) = self.get_cell_internal(pos.row, pos.col + 1) {
-                if next_cell.chars[0] == u32::MAX {
-                    cell.width = 2;
-                } else {
-                    cell.width = 1;
-                }
-            } else {
-                cell.width = 1;
-            }
+    /// Convert INTERNAL, followed by NEXT in its row, for a caller.
+    fn export_cell(
+        &self,
+        internal: &ScreenCell,
+        next: Option<&ScreenCell>,
+        cell: &mut VTermScreenCell,
+    ) {
+        cell.chars = internal.chars;
+        cell.width = if internal.chars[0] == u32::MAX {
+            0 // Continuation cell
+        } else if next.is_some_and(|next| next.chars[0] == u32::MAX) {
+            2
         } else {
-            cell.width = 1;
-        }
+            1
+        };
 
         // Copy attributes
         cell.attrs = VTermScreenCellAttrs::default();
@@ -958,8 +961,6 @@ impl VTermScreen {
         if self.global_reverse {
             std::mem::swap(&mut cell.fg, &mut cell.bg);
         }
-
-        true
     }
 
     /// Get characters from a rectangle
@@ -1415,11 +1416,71 @@ impl VTermScreen {
         false
     }
 
-    pub fn resize_internal(&mut self, new_rows: c_int, new_cols: c_int) -> bool {
+    /// Rewrap the primary screen for its new size. FIELDS holds the cursor of
+    /// that screen and its line information for the old and the new rows.
+    fn reflow_primary(
+        &mut self,
+        new_rows: c_int,
+        new_cols: c_int,
+        fields: &mut crate::state::VTermStateFields,
+    ) {
+        let lineinfo = fields.lineinfos[BUFIDX_PRIMARY];
+        let Some(buffer) = self.buffers[BUFIDX_PRIMARY].as_ref() else {
+            return;
+        };
+        if lineinfo.is_null() {
+            return;
+        }
+        let (new_rows, new_cols) = (new_rows as usize, new_cols as usize);
+        // Safety: the state layer passes as many lines as both sizes need.
+        let lines = unsafe { std::slice::from_raw_parts_mut(lineinfo, buffer.rows.max(new_rows)) };
+        let continues: Vec<bool> = lines[..buffer.rows]
+            .iter()
+            .map(|line| line.continuation != 0)
+            .collect();
+        let cursor = (fields.pos.row.max(0) as usize, fields.pos.col.max(0) as usize);
+        let new = reflow::reflow(buffer, &continues, cursor, new_rows, new_cols);
+
+        let pushline = self
+            .callbacks
+            .and_then(|callbacks| unsafe { (*callbacks).sb_pushline });
+        if let Some(pushline) = pushline {
+            let mut cells = vec![VTermScreenCell::default(); new_cols];
+            for (index, row) in new.rows[..new.top].iter().enumerate() {
+                for (col, cell) in cells.iter_mut().enumerate() {
+                    self.export_cell(&row[col], row.get(col + 1), cell);
+                }
+                // As after scrolling, the first line tells whether it goes on.
+                lines[0].continuation = u8::from(new.continues[index + 1]);
+                unsafe { pushline(new_cols as c_int, cells.as_ptr(), self.cbdata) };
+            }
+        }
+
+        let mut buffer = ScreenBuffer::new(new_rows, new_cols);
+        lines.fill(crate::state::VTermLineInfo::default());
+        for (index, row) in new.rows[new.top..].iter().take(new_rows).enumerate() {
+            buffer.get_row_mut(index).copy_from_slice(row);
+            lines[index].continuation = u8::from(new.continues[new.top + index]);
+        }
+        self.buffers[BUFIDX_PRIMARY] = Some(buffer);
+        fields.pos.row = (new.cursor.0 - new.top) as c_int;
+        fields.pos.col = new.cursor.1 as c_int;
+        fields.reflowed = 1;
+    }
+
+    pub fn resize_internal(
+        &mut self,
+        new_rows: c_int,
+        new_cols: c_int,
+        fields: Option<&mut crate::state::VTermStateFields>,
+    ) -> bool {
         if new_rows == self.rows && new_cols == self.cols {
             return true;
         }
 
+        if let Some(fields) = fields.filter(|_| self.reflow) {
+            self.reflow_primary(new_rows, new_cols, fields);
+        }
         if let Some(ref mut buffer) = self.buffers[BUFIDX_PRIMARY] {
             buffer.resize(new_rows as usize, new_cols as usize);
         }
@@ -1522,12 +1583,12 @@ unsafe extern "C" fn screen_bell(user: *mut c_void) -> c_int {
 unsafe extern "C" fn screen_resize(
     rows: c_int,
     cols: c_int,
-    _fields: *mut crate::state::VTermStateFields,
+    fields: *mut crate::state::VTermStateFields,
     user: *mut c_void,
 ) -> c_int {
     unsafe {
         let screen = &mut *(user as *mut VTermScreen);
-        screen.resize_internal(rows, cols) as c_int
+        screen.resize_internal(rows, cols, fields.as_mut()) as c_int
     }
 }
 

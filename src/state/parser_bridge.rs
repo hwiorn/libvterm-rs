@@ -344,9 +344,44 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
     let tabstops_len = ((cols + 7) / 8) as usize;
     state.tabstops.resize(tabstops_len, 0);
 
-    // Resize line info
+    // Keep the line information of both sizes until the text is rewrapped.
     for lineinfo in state.lineinfos.iter_mut().flatten() {
-        lineinfo.resize(rows as usize, super::VTermLineInfo::default());
+        lineinfo.resize(rows.max(old_rows) as usize, super::VTermLineInfo::default());
+    }
+
+    // The primary screen's cursor is the saved one while the other is shown.
+    let primary = state.lineinfo_idx == 0;
+    let mut fields = super::VTermStateFields {
+        pos: if primary { state.pos } else { state.saved.pos },
+        lineinfos: std::array::from_fn(|i| {
+            state.lineinfos[i]
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |lines| lines.as_mut_ptr())
+        }),
+        reflowed: 0,
+    };
+    if primary && state.at_phantom {
+        fields.pos.col = old_cols;
+    }
+
+    // Propagate resize to state callbacks (e.g. VTermScreen::resize_internal)
+    if let Some(callbacks) = state.callbacks {
+        if let Some(resize_cb) = (*callbacks).resize {
+            resize_cb(rows, cols, &mut fields, state.cbdata);
+        }
+    }
+    if fields.reflowed != 0 {
+        if primary {
+            state.pos = fields.pos;
+            state.at_phantom = state.mode.autowrap && fields.pos.col >= cols;
+        } else {
+            state.saved.pos = fields.pos;
+            state.saved.pos.col = fields.pos.col.min(cols - 1);
+        }
+    }
+
+    for lineinfo in state.lineinfos.iter_mut().flatten() {
+        lineinfo.truncate(rows as usize);
     }
 
     // Clamp cursor position
@@ -355,17 +390,6 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
     }
     if state.pos.col >= cols {
         state.pos.col = cols - 1;
-    }
-
-    // Propagate resize to state callbacks (e.g. VTermScreen::resize_internal)
-    if let Some(callbacks) = state.callbacks {
-        if let Some(resize_cb) = (*callbacks).resize {
-            let mut fields = super::VTermStateFields {
-                pos: state.pos,
-                lineinfos: [std::ptr::null_mut(), std::ptr::null_mut()],
-            };
-            resize_cb(rows, cols, &mut fields, state.cbdata);
-        }
     }
 
     1

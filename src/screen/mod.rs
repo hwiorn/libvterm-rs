@@ -271,6 +271,7 @@ impl Default for VTermScreenCell {
 /// - Bit 17:     dwl (1 bit)
 /// - Bits 18-19: dhl (2 bits, 0-3)
 /// - Bit 20:     overline (1 bit)
+/// - Bits 21-31: number of a link (11 bits, 0 for none)
 #[derive(Debug, Clone, Copy)]
 struct ScreenPen {
     fg: VTermColor,
@@ -309,6 +310,7 @@ impl ScreenPen {
     const DHL_SHIFT: u32 = 18;
     const DHL_MASK: u32 = 0x03;
     const OVERLINE_BIT: u32 = 20;
+    const LINK_SHIFT: u32 = 21;
 
     #[inline(always)]
     fn bold(&self) -> bool {
@@ -378,6 +380,23 @@ impl ScreenPen {
     #[inline(always)]
     fn set_overline(&mut self, v: bool) {
         self.attrs = (self.attrs & !(1 << Self::OVERLINE_BIT)) | ((v as u32) << Self::OVERLINE_BIT);
+    }
+
+    #[inline(always)]
+    fn link(&self) -> u16 {
+        (self.attrs >> Self::LINK_SHIFT) as u16
+    }
+
+    #[inline(always)]
+    fn set_link(&mut self, link: u16) {
+        self.attrs = (self.attrs & ((1 << Self::LINK_SHIFT) - 1)) | (u32::from(link) << Self::LINK_SHIFT);
+    }
+
+    /// The same for cells without text.
+    #[inline(always)]
+    fn blank(mut self) -> Self {
+        self.set_link(0);
+        self
     }
 
     #[inline(always)]
@@ -744,7 +763,7 @@ impl VTermScreen {
 
     #[inline]
     fn clear_cell(&mut self, row: c_int, col: c_int) {
-        let pen = self.pen;
+        let pen = self.pen.blank();
         if let Some(cell) = self.get_cell_internal_mut(row, col) {
             cell.chars[0] = 0;
             cell.pen = pen;
@@ -849,7 +868,7 @@ impl VTermScreen {
         let start_col = rect.start_col as usize;
         let end_col = rect.end_col as usize;
         let is_full_width = start_col == 0 && end_col == self.cols as usize;
-        let pen = self.pen;
+        let pen = self.pen.blank();
 
         if let Some(buffer) = self.buffers[self.buffer_idx].as_mut() {
             if downward > 0 {
@@ -1756,6 +1775,29 @@ pub extern "C" fn vterm_screen_enable_altscreen(screen: *mut VTermScreen, altscr
     unsafe {
         (*screen).enable_altscreen(altscreen != 0);
     }
+}
+
+/// The largest number of a link.
+pub const VTERM_MAX_LINK: u16 = (1 << 11) - 1;
+
+/// Give the text that is written from now on the link LINK, at most
+/// `VTERM_MAX_LINK`, or none with 0. What the numbers mean is up to the caller.
+pub fn vterm_screen_set_link(screen: *mut VTermScreen, link: u16) {
+    if screen.is_null() {
+        return;
+    }
+    // SAFETY: the caller passes a screen that exists.
+    unsafe { (*screen).pen.set_link(link.min(VTERM_MAX_LINK)) };
+}
+
+/// The link of the cell at POS, or 0.
+pub fn vterm_screen_get_link(screen: *const VTermScreen, pos: VTermPos) -> u16 {
+    if screen.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller passes a screen that exists.
+    let screen = unsafe { &*screen };
+    screen.get_cell_internal(pos.row, pos.col).map_or(0, |cell| cell.pen.link())
 }
 
 /// Enable reflow

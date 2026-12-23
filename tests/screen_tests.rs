@@ -11,6 +11,7 @@ use libvterm_rs::{
     vterm_screen_get_text, vterm_screen_is_eol, vterm_screen_reset, vterm_screen_set_callbacks,
     vterm_screen_set_damage_merge, vterm_screen_set_default_colors, VTerm, VTermColor,
     VTermDamageSize, VTermPos, VTermRect, VTermScreen, VTermScreenCallbacks, VTermScreenCell,
+    vterm_screen_get_link, vterm_screen_set_link, VTERM_MAX_LINK,
 };
 
 // ============================================================================
@@ -909,4 +910,33 @@ fn test_overline() {
     let overline: Vec<_> = (0..5).map(|col| h.get_cell(0, col).attrs.overline()).collect();
     // C replaces B after the cursor was restored with its pen.
     assert_eq!(overline, [true, true, false, false, false]);
+}
+
+#[test]
+fn test_links() {
+    let mut h = ScreenTestHarness::new();
+    h.reset();
+    let screen = h.screen;
+    let link = |id| vterm_screen_set_link(screen, id);
+    h.push(b"a");
+    link(3);
+    // Colors do not end a link, and blanks have none.
+    h.push(b"b\x1b[0mc\x1b[K");
+    link(VTERM_MAX_LINK);
+    h.push("한".as_bytes());
+    link(0);
+    h.push(b"d");
+    let links = |row| -> Vec<u16> {
+        (0..7).map(|col| vterm_screen_get_link(screen, VTermPos { row, col })).collect()
+    };
+    assert_eq!(links(0), [0, 3, 3, VTERM_MAX_LINK, 0, 0, 0]);
+    // They go with the text; the rows and columns that appear have none.
+    link(5);
+    h.push(b"\x1b[H\x1b[L\x1b[2;1H\x1b[@");
+    link(0);
+    assert_eq!(links(0), [0; 7]);
+    assert_eq!(links(1), [0, 0, 3, 3, VTERM_MAX_LINK, 0, 0]);
+    h.push(b"\x1b[2;4Hx\x1b[2;1H\x1b[P");
+    assert_eq!(links(1), [0, 3, 0, VTERM_MAX_LINK, 0, 0, 0]);
+    assert_eq!(vterm_screen_get_link(screen, VTermPos { row: -1, col: 500 }), 0);
 }

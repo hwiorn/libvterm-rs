@@ -13,7 +13,8 @@ use std::os::raw::{c_char, c_int};
 
 use crate::types::VTermStringFragment;
 use crate::vterm::{
-    VTerm, VTermParserState, CSI_ARG_FLAG_MORE, CSI_ARG_MISSING, CSI_LEADER_MAX, INTERMED_MAX,
+    VTerm, VTermParserState, CSI_ARGS_MAX, CSI_ARG_FLAG_MORE, CSI_ARG_LIMIT, CSI_ARG_MISSING,
+    CSI_LEADER_MAX, INTERMED_MAX,
 };
 
 // C1 control codes
@@ -317,12 +318,9 @@ impl VTerm {
                 VTermParserState::OscCommand => {
                     // Numerical value of command
                     if c >= b'0' && c <= b'9' {
-                        if self.parser.osc.command == -1 {
-                            self.parser.osc.command = 0;
-                        } else {
-                            self.parser.osc.command *= 10;
-                        }
-                        self.parser.osc.command += (c - b'0') as c_int;
+                        let command = self.parser.osc.command.max(0);
+                        self.parser.osc.command =
+                            command.saturating_mul(10).saturating_add((c - b'0') as c_int);
                         pos += 1;
                         continue;
                     }
@@ -483,35 +481,41 @@ impl VTerm {
         string_start: &mut Option<usize>,
         _bytes: &[u8],
     ) {
+        let argi = self.parser.csi.argi as usize;
         // Numerical value of argument
         if c >= b'0' && c <= b'9' {
-            let argi = self.parser.csi.argi as usize;
-            if self.parser.csi.args[argi] == CSI_ARG_MISSING {
-                self.parser.csi.args[argi] = 0;
+            // Arguments that do not fit are left out.
+            if let Some(arg) = self.parser.csi.args.get_mut(argi) {
+                let value = if *arg == CSI_ARG_MISSING { 0 } else { *arg };
+                *arg = (value * 10 + (c - b'0') as i64).min(CSI_ARG_LIMIT);
             }
-            self.parser.csi.args[argi] *= 10;
-            self.parser.csi.args[argi] += (c - b'0') as i64;
             *pos += 1;
             return;
         }
 
         let mut c = c;
         if c == b':' {
-            let argi = self.parser.csi.argi as usize;
-            self.parser.csi.args[argi] |= CSI_ARG_FLAG_MORE as i64;
+            if let Some(arg) = self.parser.csi.args.get_mut(argi) {
+                *arg |= CSI_ARG_FLAG_MORE as i64;
+            }
             c = b';';
         }
 
         if c == b';' {
-            self.parser.csi.argi += 1;
-            let argi = self.parser.csi.argi as usize;
-            self.parser.csi.args[argi] = CSI_ARG_MISSING;
+            if argi < CSI_ARGS_MAX {
+                self.parser.csi.argi += 1;
+            }
+            if let Some(arg) = self.parser.csi.args.get_mut(argi + 1) {
+                *arg = CSI_ARG_MISSING;
+            }
             *pos += 1;
             return;
         }
 
         // Transition to intermed state
-        self.parser.csi.argi += 1;
+        if argi < CSI_ARGS_MAX {
+            self.parser.csi.argi += 1;
+        }
         self.parser.intermedlen = 0;
         self.parser.state = VTermParserState::CsiIntermed;
 

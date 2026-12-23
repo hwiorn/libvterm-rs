@@ -19,7 +19,9 @@ use crate::types::{VTERM_VERSION_MAJOR, VTERM_VERSION_MINOR, VTermStringFragment
 /// Maximum intermediate characters in escape sequences
 pub const INTERMED_MAX: usize = 16;
 /// Maximum CSI arguments
-pub const CSI_ARGS_MAX: usize = 16;
+pub const CSI_ARGS_MAX: usize = 32;
+/// Larger than any argument with a meaning, and small enough to calculate with.
+pub const CSI_ARG_LIMIT: i64 = 1_000_000;
 /// Maximum CSI leader characters
 pub const CSI_LEADER_MAX: usize = 16;
 

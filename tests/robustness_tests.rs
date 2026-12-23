@@ -56,7 +56,7 @@ fn random_input() {
         b";", b":", b"0", b"1", b"2", b"5", b"9", b"38", b"999", b"4294967296", b"2147483647",
         b"m", b"H", b"r", b"s", b"J", b"K", b"L", b"M", b"P", b"@", b"X", b"S", b"T", b"A", b"B", b"C", b"D",
         b"G", b"d", b"h", b"l", b"q", b"t", b"p", b"n", b"c", b"g", b"Z", b"I", b"b", b"'", b" ", b"$", b"!",
-        b"69h", b"47h", b"1049h", b"1049l", b"6h", b"7l", b"\t", b"\r", b"\n", b"\x08", b"\x0e", b"\x0f",
+        b"$p", b"P$q", b" q", b"\"q", b"69h", b"47h", b"1049h", b"1049l", b"6h", b"7l", b"\t", b"\r", b"\n", b"\x08", b"\x0e", b"\x0f",
         b"(0", b"#8", b"7", b"8", b"abc", "한글".as_bytes(), "e\u{301}".as_bytes(), "👨‍👩‍👧".as_bytes(),
         b"\xff", b"\xf0\x9f", b"\xc3",
     ];

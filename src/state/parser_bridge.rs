@@ -277,6 +277,11 @@ unsafe extern "C" fn on_dcs(
         std::slice::from_raw_parts(frag.str_ as *const u8, frag.len)
     };
 
+    if commandlen == 2 && std::slice::from_raw_parts(command as *const u8, 2) == b"$q" {
+        state.on_request_setting(data, frag.initial, frag.final_);
+        return 1;
+    }
+
     match cmd_byte {
         b'q' => state.graphics.handle_sixel(data) as c_int,
         b'G' => state.graphics.handle_kitty(data) as c_int,

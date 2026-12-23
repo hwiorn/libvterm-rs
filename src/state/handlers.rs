@@ -116,6 +116,22 @@ fn scan_ascii_printable_simd(bytes: &[u8]) -> usize {
     i
 }
 
+/// The SGR parameter of a color; the first 16 have one of their own from `base` on
+fn sgr_color(color: &crate::color::VTermColor, base: Option<u32>, extended: u32) -> Option<String> {
+    if let Some((r, g, b)) = color.get_rgb() {
+        return Some(format!("{extended}:2::{r}:{g}:{b}"));
+    }
+    if !color.is_indexed() {
+        return None;
+    }
+    let index = u32::from(unsafe { color.indexed.idx });
+    Some(match (base, index) {
+        (Some(base), 0..=7) => (base + index).to_string(),
+        (Some(base), 8..=15) => (base + 60 + index - 8).to_string(),
+        _ => format!("{extended}:5:{index}"),
+    })
+}
+
 impl VTermState {
     // ========================================================================
     // Internal helper methods
@@ -1139,6 +1155,120 @@ fn dec_special_graphics(b: u8) -> u32 {
         }
     }
 
+    /// The value of an ANSI mode, or `None` if there is no such mode
+    fn ansi_mode(&self, num: c_int) -> Option<bool> {
+        match num {
+            4 => Some(self.mode.insert),
+            20 => Some(self.mode.newline),
+            _ => None,
+        }
+    }
+
+    /// The value of a DEC private mode, or `None` if there is no such mode
+    fn dec_mode(&self, num: c_int) -> Option<bool> {
+        use super::{MOUSE_WANT_CLICK, MOUSE_WANT_DRAG, MOUSE_WANT_MOVE};
+        Some(match num {
+            1 => self.mode.cursor,
+            5 => self.mode.screen,
+            6 => self.mode.origin,
+            7 => self.mode.autowrap,
+            12 => self.mode.cursor_blink,
+            25 => self.mode.cursor_visible,
+            47 | 1047 | 1049 => self.mode.alt_screen,
+            69 => self.mode.leftrightmargin,
+            1000 => self.mouse_flags == MOUSE_WANT_CLICK,
+            1002 => self.mouse_flags == MOUSE_WANT_CLICK | MOUSE_WANT_DRAG,
+            1003 => self.mouse_flags == MOUSE_WANT_CLICK | MOUSE_WANT_DRAG | MOUSE_WANT_MOVE,
+            1004 => self.mode.report_focus,
+            1005 => self.mouse_protocol == MouseProtocol::Utf8,
+            1006 => self.mouse_protocol == MouseProtocol::Sgr,
+            1015 => self.mouse_protocol == MouseProtocol::Rxvt,
+            2004 => self.mode.bracketpaste,
+            _ => return None,
+        })
+    }
+
+    fn reply(&mut self, bytes: &[u8]) {
+        if !self.vt.is_null() {
+            unsafe { (*self.vt).push_output_bytes(bytes) };
+        }
+    }
+
+    /// Collect the name of a setting (DECRQSS), and answer once it is complete
+    pub(crate) fn on_request_setting(&mut self, data: &[u8], initial: bool, last: bool) {
+        if initial {
+            self.tmp.decrqss = [0; 4];
+        }
+        let used = self.tmp.decrqss.iter().take_while(|&&b| b != 0).count();
+        // A name that does not fit is none of those known.
+        let mut rest = data.iter();
+        for slot in &mut self.tmp.decrqss[used..] {
+            *slot = rest.next().copied().unwrap_or(0);
+        }
+        if !last {
+            return;
+        }
+        let setting = match &self.tmp.decrqss {
+            b"m\0\0\0" => Some(self.pen_sgr()),
+            b"r\0\0\0" => Some(format!("{};{}r", self.scrollregion_top + 1, self.scrollregion_bottom())),
+            b"s\0\0\0" if self.mode.leftrightmargin => {
+                Some(format!("{};{}s", self.scrollregion_left() + 1, self.scrollregion_right()))
+            }
+            b" q\0\0" => {
+                let steady = match c_int::from(self.mode.cursor_shape) {
+                    super::VTERM_PROP_CURSORSHAPE_UNDERLINE => 4,
+                    super::VTERM_PROP_CURSORSHAPE_BAR_LEFT => 6,
+                    _ => 2,
+                };
+                Some(format!("{} q", steady - c_int::from(self.mode.cursor_blink)))
+            }
+            b"\"q\0\0" => Some(format!("{}\"q", c_int::from(self.protected_cell))),
+            _ => None,
+        };
+        let reply = match setting {
+            Some(setting) => format!("\x1bP1$r{setting}\x1b\\"),
+            None => "\x1bP0$r\x1b\\".to_string(),
+        };
+        self.reply(reply.as_bytes());
+    }
+
+    /// The SGR sequence of the current rendition
+    fn pen_sgr(&self) -> String {
+        let pen = &self.pen;
+        let mut params = vec!["0".to_string()];
+        for (on, code) in [(pen.bold, "1"), (pen.small, "2"), (pen.italic, "3")] {
+            if on {
+                params.push(code.to_string());
+            }
+        }
+        match pen.underline {
+            0 => {}
+            1 => params.push("4".to_string()),
+            style => params.push(format!("4:{style}")),
+        }
+        for (on, code) in [
+            (pen.blink, "5"),
+            (pen.reverse, "7"),
+            (pen.conceal, "8"),
+            (pen.strike, "9"),
+            (pen.overline, "53"),
+        ] {
+            if on {
+                params.push(code.to_string());
+            }
+        }
+        if !pen.fg.is_default_fg() {
+            params.extend(sgr_color(&pen.fg, Some(30), 38));
+        }
+        if !pen.bg.is_default_bg() {
+            params.extend(sgr_color(&pen.bg, Some(40), 48));
+        }
+        if let Some(color) = pen.underline_color {
+            params.extend(sgr_color(&color, None, 58));
+        }
+        params.join(";") + "m"
+    }
+
     // ========================================================================
     // CSI handler
     // ========================================================================
@@ -1417,7 +1547,7 @@ fn dec_special_graphics(b: u8) -> u32 {
                 let arg = csi_arg_or(args.first().copied().unwrap_or(CSI_ARG_MISSING), 0);
                 if arg == 0 && !self.vt.is_null() {
                     unsafe {
-                        (*self.vt).push_output_bytes(b"\x1b[?1;2c");
+                        (*self.vt).push_output_bytes(b"\x1b[?1;2;4c");
                     }
                 }
             }
@@ -1588,9 +1718,30 @@ fn dec_special_graphics(b: u8) -> u32 {
                 // ANSI.SYS restore cursor
                 self.savecursor(false);
             }
+            0x240070 | 0x243f70 => {
+                // DECRQM - Request mode: 1 is set, 2 is reset, 0 is a mode that does not exist
+                cancel_phantom = false;
+                let num = csi_arg_or(args.first().copied().unwrap_or(CSI_ARG_MISSING), 0) as c_int;
+                let dec = leader_byte == b'?';
+                let mode = if dec { self.dec_mode(num) } else { self.ansi_mode(num) };
+                let value = match mode {
+                    Some(true) => 1,
+                    Some(false) => 2,
+                    None => 0,
+                };
+                self.reply(format!("\x1b[{}{};{}$y", if dec { "?" } else { "" }, num, value).as_bytes());
+            }
             0x210070 => {
                 // DECSTR - DEC soft terminal reset
                 self.reset(false);
+            }
+            0x200071 => {
+                // DECSCUSR - Set cursor style; odd ones blink, and 0 is 1
+                let style = csi_arg_or(args.first().copied().unwrap_or(CSI_ARG_MISSING), 1).max(1) as c_int;
+                if style <= 6 {
+                    self.settermprop_bool(VTermProp::CursorBlink, style % 2 == 1);
+                    self.settermprop_int(VTermProp::CursorShape, (style + 1) / 2);
+                }
             }
             0x220071 => {
                 // DECSCA - DEC select character protection attribute

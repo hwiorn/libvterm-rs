@@ -711,6 +711,10 @@ impl VTermState {
         self.pen.underline = 0;
         self.call_setpenattr(VTermAttr::Underline, VTermValue { number: 0 });
 
+        self.pen.underline_color = None;
+        let color = self.pen.underline_color_value();
+        self.call_setpenattr(VTermAttr::UnderlineColor, VTermValue { color });
+
         self.pen.italic = false;
         self.call_setpenattr(VTermAttr::Italic, VTermValue { boolean: 0 });
 
@@ -1495,6 +1499,10 @@ pub extern "C" fn vterm_state_get_penattr(
         match attr {
             VTermAttr::Bold => {
                 (*val).boolean = pen.bold as c_int;
+                1
+            }
+            VTermAttr::UnderlineColor => {
+                (*val).color = pen.underline_color_value();
                 1
             }
             VTermAttr::Underline => {

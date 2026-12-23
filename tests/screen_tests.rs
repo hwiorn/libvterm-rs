@@ -885,3 +885,18 @@ fn test_vttest_erase_operations() {
     let row8 = h.get_row_text(8);
     assert!(row8.starts_with("         "));
 }
+
+#[test]
+fn test_underline_color() {
+    let mut h = ScreenTestHarness::new();
+    h.reset();
+    h.push(b"\x1b[4;58;2;255;0;9mA\x1b[58:5:3mB\x1b7\x1b[59mC\x1b8D\x1b[0;4mE");
+    let colors: Vec<_> = (0..5)
+        .map(|col| {
+            let color = h.get_cell(0, col).underline_color;
+            (!color.is_default_fg()).then(|| (color.get_rgb(), color.get_index()))
+        })
+        .collect();
+    let indexed = Some((None, Some(3)));
+    assert_eq!(colors, [Some((Some((255, 0, 9)), None)), indexed, indexed, None, None]);
+}

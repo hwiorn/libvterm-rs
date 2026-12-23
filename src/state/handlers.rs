@@ -870,6 +870,7 @@ fn dec_special_graphics(b: u8) -> u32 {
             self.setpenattr_int(crate::pen::VTermAttr::Baseline, self.pen.baseline as c_int);
             self.setpenattr_col(crate::pen::VTermAttr::Foreground, self.pen.fg);
             self.setpenattr_col(crate::pen::VTermAttr::Background, self.pen.bg);
+            self.setpenattr_col(crate::pen::VTermAttr::UnderlineColor, self.pen.underline_color_value());
 
             self.update_cursor(&oldpos, true);
             self.at_phantom = saved.at_phantom && self.mode.autowrap;
@@ -1759,6 +1760,7 @@ fn dec_special_graphics(b: u8) -> u32 {
             self.setpenattr_int(crate::pen::VTermAttr::Baseline, 0);
             self.setpenattr_col(crate::pen::VTermAttr::Foreground, self.default_fg);
             self.setpenattr_col(crate::pen::VTermAttr::Background, self.default_bg);
+            self.setpenattr_col(crate::pen::VTermAttr::UnderlineColor, self.pen.underline_color_value());
             return;
         }
 
@@ -1784,6 +1786,7 @@ fn dec_special_graphics(b: u8) -> u32 {
                     self.setpenattr_int(crate::pen::VTermAttr::Baseline, 0);
                     self.setpenattr_col(crate::pen::VTermAttr::Foreground, self.default_fg);
                     self.setpenattr_col(crate::pen::VTermAttr::Background, self.default_bg);
+                    self.setpenattr_col(crate::pen::VTermAttr::UnderlineColor, self.pen.underline_color_value());
                 }
                 1 => {
                     self.pen.bold = true;
@@ -1902,12 +1905,16 @@ fn dec_special_graphics(b: u8) -> u32 {
                     self.setpenattr_col(crate::pen::VTermAttr::Background, self.pen.bg);
                 }
                 58 => {
-                    // Extended underline color — consume its parameters cleanly so trailing
-                    // 0 components (e.g., 58;2;255;0;0) are never misparsed as SGR 0 reset.
-                    let _ = Self::parse_sgr_extended_color(args, &mut i);
+                    // Extended underline color
+                    if let Some(color) = Self::parse_sgr_extended_color(args, &mut i) {
+                        self.pen.underline_color = Some(color);
+                        self.setpenattr_col(crate::pen::VTermAttr::UnderlineColor, self.pen.underline_color_value());
+                    }
                 }
                 59 => {
-                    // Default underline color (no-op on C ABI pen)
+                    // Underlines in the color of the text
+                    self.pen.underline_color = None;
+                    self.setpenattr_col(crate::pen::VTermAttr::UnderlineColor, self.pen.underline_color_value());
                 }
                 73 => {
                     // Superscript

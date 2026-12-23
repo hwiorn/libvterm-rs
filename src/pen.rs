@@ -22,10 +22,11 @@ pub enum VTermAttr {
     Background = 10,
     Small = 11,
     Baseline = 12,
+    UnderlineColor = 13,
 }
 
 /// Number of attributes
-pub const VTERM_N_ATTRS: c_int = 13;
+pub const VTERM_N_ATTRS: c_int = 14;
 
 /// Value type enumeration
 #[repr(C)]
@@ -111,6 +112,19 @@ pub struct VTermPen {
     pub font: u32,
     pub small: bool,
     pub baseline: u32,
+    /// `None` if underlines have the color of the text.
+    pub underline_color: Option<VTermColor>,
+}
+
+impl VTermPen {
+    /// The underline color as attribute value: a default color stands for none.
+    pub fn underline_color_value(&self) -> VTermColor {
+        self.underline_color.unwrap_or_else(|| {
+            let mut color = VTermColor::default();
+            color.set_default_fg();
+            color
+        })
+    }
 }
 
 /// Look up default ANSI color by index
@@ -165,6 +179,7 @@ pub fn get_attr_type(attr: VTermAttr) -> VTermValueType {
         VTermAttr::Background => VTermValueType::Color,
         VTermAttr::Small => VTermValueType::Bool,
         VTermAttr::Baseline => VTermValueType::Int,
+        VTermAttr::UnderlineColor => VTermValueType::Color,
     }
 }
 

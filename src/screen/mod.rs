@@ -59,9 +59,10 @@ pub enum VTermAttrMask {
     Conceal = 1 << 9,
     Small = 1 << 10,
     Baseline = 1 << 11,
+    UnderlineColor = 1 << 12,
 }
 
-pub const VTERM_ALL_ATTRS_MASK: u32 = (1 << 12) - 1;
+pub const VTERM_ALL_ATTRS_MASK: u32 = (1 << 13) - 1;
 
 // ============================================================================
 // Screen Cell Attributes
@@ -219,6 +220,8 @@ pub struct VTermScreenCell {
     pub attrs: VTermScreenCellAttrs,
     pub fg: VTermColor,
     pub bg: VTermColor,
+    /// A default color if underlines have the color of the text.
+    pub underline_color: VTermColor,
 }
 
 impl Default for VTermScreenCell {
@@ -233,6 +236,7 @@ impl Default for VTermScreenCell {
             attrs: VTermScreenCellAttrs::default(),
             fg,
             bg,
+            underline_color: fg,
         }
     }
 }
@@ -261,6 +265,7 @@ impl Default for VTermScreenCell {
 struct ScreenPen {
     fg: VTermColor,
     bg: VTermColor,
+    underline_color: VTermColor,
     attrs: u32,
 }
 
@@ -270,7 +275,7 @@ impl Default for ScreenPen {
         fg.set_default_fg();
         let mut bg = VTermColor::default();
         bg.set_default_bg();
-        Self { fg, bg, attrs: 0 }
+        Self { fg, bg, underline_color: fg, attrs: 0 }
     }
 }
 
@@ -956,6 +961,7 @@ impl VTermScreen {
         // Copy colors
         cell.fg = internal.pen.fg;
         cell.bg = internal.pen.bg;
+        cell.underline_color = internal.pen.underline_color;
 
         // Apply global reverse if needed
         if self.global_reverse {
@@ -1361,6 +1367,7 @@ impl VTermScreen {
                 crate::pen::VTermAttr::Font => self.pen.set_font(val.number as u8),
                 crate::pen::VTermAttr::Foreground => self.pen.fg = val.color,
                 crate::pen::VTermAttr::Background => self.pen.bg = val.color,
+                crate::pen::VTermAttr::UnderlineColor => self.pen.underline_color = val.color,
                 crate::pen::VTermAttr::Small => self.pen.set_small(val.boolean != 0),
                 crate::pen::VTermAttr::Baseline => self.pen.set_baseline(val.number as u8),
             }

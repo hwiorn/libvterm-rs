@@ -76,8 +76,15 @@ pub(super) fn reflow(
         start = end;
     }
 
-    // Keep the newest rows, but never lose the cursor.
-    out.top = out.rows.len().saturating_sub(new_rows).min(out.cursor.0);
+    let excess = out.rows.len().saturating_sub(new_rows);
+    if new_cols == buffer.cols {
+        // Keep the newest rows, but not without the cursor.
+        out.top = excess.min(out.cursor.0);
+    } else {
+        // Rows that only need more room now must not be lost.
+        out.top = excess;
+        out.cursor.0 = out.cursor.0.max(excess);
+    }
     out
 }
 

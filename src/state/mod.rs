@@ -295,13 +295,28 @@ pub struct VTermModeFlags {
 // ============================================================================
 
 /// Saved cursor state (for DECSC/DECRC)
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SavedState {
     pub pos: VTermPos,
+    /// Whether the next character wraps.
+    pub at_phantom: bool,
     pub pen: VTermPen,
     pub cursor_visible: bool,
     pub cursor_blink: bool,
     pub cursor_shape: u8,
+}
+
+impl Default for SavedState {
+    fn default() -> Self {
+        Self {
+            pos: VTermPos::default(),
+            at_phantom: false,
+            pen: VTermPen::default(),
+            cursor_visible: true,
+            cursor_blink: false,
+            cursor_shape: 0,
+        }
+    }
 }
 
 // ============================================================================
@@ -422,8 +437,15 @@ pub struct VTermState {
     /// Protected cell flag
     pub(crate) protected_cell: bool,
 
-    /// Saved state (DECSC/DECRC)
-    pub(crate) saved: SavedState,
+    /// Saved state (DECSC/DECRC) of each screen
+    pub(crate) saved: [SavedState; 2],
+
+    /// Cursor of the primary screen when the other one was shown. The column is
+    /// the width if the next character wraps.
+    pub(crate) primary_pos: VTermPos,
+
+    /// Whether the current line feed is there to wrap the text
+    pub(crate) wrapping: bool,
 
     /// Temporary parsing state
     pub(crate) tmp: TempState,
@@ -540,7 +562,9 @@ impl VTermState {
             colors,
             bold_is_highbright: false,
             protected_cell: false,
-            saved: SavedState::default(),
+            saved: Default::default(),
+            primary_pos: VTermPos::default(),
+            wrapping: false,
             tmp: TempState::default(),
             selection: SelectionInfo::default(),
             graphics: GraphicsState::new(),

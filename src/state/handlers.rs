@@ -5,7 +5,7 @@ use std::os::raw::c_int;
 use crate::types::{VTermPos, VTermRect};
 use crate::vterm::{CSI_ARG_MASK, CSI_ARG_MISSING};
 
-use super::{MouseProtocol, VTermGlyphInfo, VTermLineInfo, VTermProp, VTermState, VTermValue};
+use super::{MouseProtocol, SavedState, VTermGlyphInfo, VTermLineInfo, VTermProp, VTermState, VTermValue};
 
 // ============================================================================
 // Helper macros/functions
@@ -204,6 +204,22 @@ impl VTermState {
         }
     }
 
+    /// Go to the next line because the text does not fit in this one
+    fn wrap(&mut self) {
+        let row = self.pos.row;
+        self.wrapping = true;
+        self.linefeed();
+        self.wrapping = false;
+        self.pos.col = 0;
+        self.at_phantom = false;
+        let new_row = self.pos.row;
+        if new_row != row
+            && let Some(line) = self.lineinfo_mut().and_then(|l| l.get_mut(new_row as usize))
+        {
+            line.continuation = 1;
+        }
+    }
+
     /// Scroll a rectangular region
     pub fn scroll(&mut self, rect: VTermRect, downward: c_int, rightward: c_int) {
         if downward == 0 && rightward == 0 {
@@ -234,7 +250,10 @@ impl VTermState {
                     // Clear the new lines at bottom
                     for row in (rect.end_row - downward)..rect.end_row {
                         if (row as usize) < lineinfo.len() {
-                            lineinfo[row as usize] = VTermLineInfo::default();
+                            lineinfo[row as usize] = VTermLineInfo {
+                                continuation: u8::from(self.wrapping),
+                                ..Default::default()
+                            };
                         }
                     }
                 } else if downward < 0 {
@@ -423,14 +442,7 @@ fn dec_special_graphics(b: u8) -> u32 {
                     while run_pos < ascii_run {
                         let row_width = self.this_row_width();
                         if self.at_phantom || self.pos.col >= row_width {
-                            self.linefeed();
-                            self.pos.col = 0;
-                            self.at_phantom = false;
-                            if let Some(ref mut lineinfo) = self.lineinfos[self.lineinfo_idx] {
-                                if (self.pos.row as usize) < lineinfo.len() {
-                                    lineinfo[self.pos.row as usize].continuation = 1;
-                                }
-                            }
+                            self.wrap();
                         }
                         let avail = (row_width - self.pos.col).max(1) as usize;
                         let chunk_len = (ascii_run - run_pos).min(avail);
@@ -622,14 +634,7 @@ fn dec_special_graphics(b: u8) -> u32 {
 
             // Handle line wrapping
             if self.at_phantom || self.pos.col + width > self.this_row_width() {
-                self.linefeed();
-                self.pos.col = 0;
-                self.at_phantom = false;
-                if let Some(ref mut lineinfo) = self.lineinfos[self.lineinfo_idx] {
-                    if (self.pos.row as usize) < lineinfo.len() {
-                        lineinfo[self.pos.row as usize].continuation = 1;
-                    }
-                }
+                self.wrap();
             }
 
             // Insert mode handling
@@ -778,6 +783,12 @@ fn dec_special_graphics(b: u8) -> u32 {
                 }
                 VTermProp::AltScreen => {
                     let alt = val.boolean != 0;
+                    if alt && self.lineinfo_idx == super::BUFIDX_PRIMARY {
+                        self.primary_pos = self.pos;
+                        if self.at_phantom {
+                            self.primary_pos.col = self.cols;
+                        }
+                    }
                     self.mode.alt_screen = alt;
                     self.lineinfo_idx = if alt {
                         super::BUFIDX_ALTSCREEN
@@ -828,20 +839,24 @@ fn dec_special_graphics(b: u8) -> u32 {
     /// Save or restore cursor state
     pub fn savecursor(&mut self, save: bool) {
         if save {
-            self.saved.pos = self.pos;
-            self.saved.cursor_visible = self.mode.cursor_visible;
-            self.saved.cursor_blink = self.mode.cursor_blink;
-            self.saved.cursor_shape = self.mode.cursor_shape;
-            self.saved.pen = self.pen.clone();
+            self.saved[self.lineinfo_idx] = SavedState {
+                pos: self.pos,
+                at_phantom: self.at_phantom,
+                pen: self.pen.clone(),
+                cursor_visible: self.mode.cursor_visible,
+                cursor_blink: self.mode.cursor_blink,
+                cursor_shape: self.mode.cursor_shape,
+            };
         } else {
             let oldpos = self.pos;
-            self.pos = self.saved.pos;
+            let saved = self.saved[self.lineinfo_idx].clone();
+            self.pos = saved.pos;
 
-            self.settermprop_bool(VTermProp::CursorVisible, self.saved.cursor_visible);
-            self.settermprop_bool(VTermProp::CursorBlink, self.saved.cursor_blink);
-            self.settermprop_int(VTermProp::CursorShape, self.saved.cursor_shape as c_int);
+            self.settermprop_bool(VTermProp::CursorVisible, saved.cursor_visible);
+            self.settermprop_bool(VTermProp::CursorBlink, saved.cursor_blink);
+            self.settermprop_int(VTermProp::CursorShape, saved.cursor_shape as c_int);
 
-            self.pen = self.saved.pen.clone();
+            self.pen = saved.pen;
             // Propagate restored SGR pen attributes to screen callbacks
             self.setpenattr_bool(crate::pen::VTermAttr::Bold, self.pen.bold);
             self.setpenattr_bool(crate::pen::VTermAttr::Small, self.pen.small);
@@ -857,6 +872,7 @@ fn dec_special_graphics(b: u8) -> u32 {
             self.setpenattr_col(crate::pen::VTermAttr::Background, self.pen.bg);
 
             self.update_cursor(&oldpos, true);
+            self.at_phantom = saved.at_phantom;
         }
     }
 
@@ -1011,11 +1027,13 @@ fn dec_special_graphics(b: u8) -> u32 {
                 } else {
                     0
                 };
+                self.at_phantom = false;
                 self.update_cursor(&oldpos, true);
             }
             7 => {
                 // DECAWM - Auto Wrap Mode
                 self.mode.autowrap = val;
+                self.at_phantom &= val;
             }
             12 => {
                 // Cursor blink
@@ -1086,9 +1104,14 @@ fn dec_special_graphics(b: u8) -> u32 {
                 self.savecursor(val);
             }
             1049 => {
-                // Alternate screen + save/restore cursor
+                // Alternate screen + save/restore cursor of the primary one
+                if val {
+                    self.savecursor(true);
+                }
                 self.settermprop_bool(VTermProp::AltScreen, val);
-                self.savecursor(val);
+                if !val {
+                    self.savecursor(false);
+                }
             }
             2004 => {
                 // Bracketed paste mode
@@ -1137,7 +1160,9 @@ fn dec_special_graphics(b: u8) -> u32 {
         }
 
         let oldpos = self.pos;
-        let mut cancel_phantom = true;
+        // Only moving the cursor and changing text end a pending wrap: not modes, reports,
+        // rendition, or saving and restoring the cursor.
+        let mut cancel_phantom = !matches!(command, b'c' | b'g' | b'h' | b'l' | b'm' | b'n' | b'q' | b's' | b't' | b'u');
 
         // Combined command byte
         let cmd = ((intermed_byte as u32) << 16) | ((leader_byte as u32) << 8) | (command as u32);
@@ -1458,9 +1483,8 @@ fn dec_special_graphics(b: u8) -> u32 {
                 }
             }
             0x6d => {
-                // SGR - Select Graphic Rendition. A pending wrap survives it.
+                // SGR - Select Graphic Rendition
                 self.handle_sgr(args);
-                cancel_phantom = false;
             }
             0x6e => {
                 // DSR - Device Status Report / CPR - Cursor Position Report

@@ -321,6 +321,7 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
 
     let old_rows = state.rows;
     let old_cols = state.cols;
+    let old_pos = state.pos;
 
     // Update state dimensions
     state.rows = rows;
@@ -349,10 +350,10 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
         lineinfo.resize(rows.max(old_rows) as usize, super::VTermLineInfo::default());
     }
 
-    // The primary screen's cursor is the saved one while the other is shown.
-    let primary = state.lineinfo_idx == 0;
+    let shown = state.lineinfo_idx;
+    let primary = shown == super::BUFIDX_PRIMARY;
     let mut fields = super::VTermStateFields {
-        pos: if primary { state.pos } else { state.saved.pos },
+        pos: if primary { state.pos } else { state.primary_pos },
         lineinfos: std::array::from_fn(|i| {
             state.lineinfos[i]
                 .as_mut()
@@ -363,6 +364,9 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
     if primary && state.at_phantom {
         fields.pos.col = old_cols;
     }
+    let old_primary_pos = fields.pos;
+    // The rows that leave a screen now are those of the primary one.
+    state.lineinfo_idx = super::BUFIDX_PRIMARY;
 
     // Propagate resize to state callbacks (e.g. VTermScreen::resize_internal)
     if let Some(callbacks) = state.callbacks {
@@ -370,14 +374,26 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
             resize_cb(rows, cols, &mut fields, state.cbdata);
         }
     }
+    state.lineinfo_idx = shown;
     if fields.reflowed != 0 {
         if primary {
             state.pos = fields.pos;
             state.at_phantom = state.mode.autowrap && fields.pos.col >= cols;
         } else {
-            state.saved.pos = fields.pos;
-            state.saved.pos.col = fields.pos.col.min(cols - 1);
+            state.primary_pos = fields.pos;
+            // What was saved on the way to the other screen moves along.
+            let saved = &mut state.saved[super::BUFIDX_PRIMARY];
+            let saved_col = if saved.at_phantom { old_cols } else { saved.pos.col };
+            if (saved.pos.row, saved_col) == (old_primary_pos.row, old_primary_pos.col) {
+                saved.pos = fields.pos;
+                saved.at_phantom = state.mode.autowrap && fields.pos.col >= cols;
+            }
         }
+    }
+    for saved in &mut state.saved {
+        saved.pos.row = saved.pos.row.min(rows - 1);
+        saved.pos.col = saved.pos.col.min(cols - 1);
+        saved.at_phantom &= saved.pos.col == cols - 1;
     }
 
     for lineinfo in state.lineinfos.iter_mut().flatten() {
@@ -391,6 +407,7 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
     if state.pos.col >= cols {
         state.pos.col = cols - 1;
     }
+    state.update_cursor(&old_pos, false);
 
     1
 }

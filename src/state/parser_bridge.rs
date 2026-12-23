@@ -171,7 +171,7 @@ unsafe extern "C" fn on_escape(bytes: *const c_char, len: usize, user: *mut c_vo
                         let row_width = state.row_width(row);
                         for col in 0..row_width {
                             let pos = crate::types::VTermPos { row, col };
-                            state.putglyph(&e_char, 1, pos);
+                            state.putglyph_with_link(&e_char, 1, pos, super::VTermGlyphLink::None);
                         }
                     }
                     2

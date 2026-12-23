@@ -1174,7 +1174,13 @@ impl VTermScreen {
                 cell.chars[i] = 0;
             }
 
+            let old_link = cell.pen.link();
             cell.pen = pen;
+            match info.link {
+                crate::state::VTermGlyphLink::Current => {}
+                crate::state::VTermGlyphLink::Keep => cell.pen.set_link(old_link),
+                crate::state::VTermGlyphLink::None => cell.pen.set_link(0),
+            }
             cell.pen.set_protected_cell(protected);
             cell.pen.set_dwl(dwl);
             cell.pen.set_dhl(dhl);

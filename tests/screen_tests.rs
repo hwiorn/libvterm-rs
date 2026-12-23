@@ -938,5 +938,13 @@ fn test_links() {
     assert_eq!(links(1), [0, 0, 3, 3, VTERM_MAX_LINK, 0, 0]);
     h.push(b"\x1b[2;4Hx\x1b[2;1H\x1b[P");
     assert_eq!(links(1), [0, 3, 0, VTERM_MAX_LINK, 0, 0, 0]);
+    // A combining character that comes later belongs to the text before the link.
+    h.push(b"\x1b[Hq");
+    link(6);
+    h.push("\u{301}w".as_bytes());
+    assert_eq!(links(0), [0, 6, 0, 0, 0, 0, 0]);
+    h.push(b"\x1b#8");
+    link(0);
+    assert_eq!(links(0), [0; 7]);
     assert_eq!(vterm_screen_get_link(screen, VTermPos { row: -1, col: 500 }), 0);
 }

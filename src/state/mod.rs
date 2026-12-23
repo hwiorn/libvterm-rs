@@ -129,6 +129,20 @@ pub struct VTermGlyphInfo {
     pub protected_cell: c_int,
     pub dwl: c_int,
     pub dhl: c_int,
+    /// Which link the cell gets.
+    pub link: VTermGlyphLink,
+}
+
+/// Which link the cell of a glyph gets.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum VTermGlyphLink {
+    /// That of `vterm_screen_set_link`.
+    #[default]
+    Current,
+    /// The one it has: the glyph only gets another combining character.
+    Keep,
+    None,
 }
 
 impl Default for VTermGlyphInfo {
@@ -139,6 +153,7 @@ impl Default for VTermGlyphInfo {
             protected_cell: 0,
             dwl: 0,
             dhl: 0,
+            link: VTermGlyphLink::Current,
         }
     }
 }

@@ -626,7 +626,12 @@ fn dec_special_graphics(b: u8) -> u32 {
                         let mut chars = [0u32; 16];
                         let len = self.combine_chars.len().min(16);
                         chars[..len].copy_from_slice(&self.combine_chars[..len]);
-                        self.putglyph(&chars[..len], self.combine_width, self.combine_pos);
+                        self.putglyph_with_link(
+                            &chars[..len],
+                            self.combine_width,
+                            self.combine_pos,
+                            super::VTermGlyphLink::Keep,
+                        );
                     }
                 }
                 continue;
@@ -673,6 +678,16 @@ fn dec_special_graphics(b: u8) -> u32 {
 
     #[inline]
     pub fn putglyph(&mut self, chars: &[u32], width: c_int, pos: VTermPos) {
+        self.putglyph_with_link(chars, width, pos, super::VTermGlyphLink::Current);
+    }
+
+    pub(crate) fn putglyph_with_link(
+        &mut self,
+        chars: &[u32],
+        width: c_int,
+        pos: VTermPos,
+        link: super::VTermGlyphLink,
+    ) {
         let dwl = self.lineinfos[self.lineinfo_idx]
             .as_ref()
             .and_then(|li| li.get(pos.row as usize))
@@ -691,6 +706,7 @@ fn dec_special_graphics(b: u8) -> u32 {
             protected_cell: self.protected_cell as c_int,
             dwl: dwl as c_int,
             dhl: dhl as c_int,
+            link,
         };
 
         if let Some(callbacks) = self.callbacks {

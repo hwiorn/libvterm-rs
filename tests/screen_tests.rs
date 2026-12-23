@@ -948,3 +948,38 @@ fn test_links() {
     assert_eq!(links(0), [0; 7]);
     assert_eq!(vterm_screen_get_link(screen, VTermPos { row: -1, col: 500 }), 0);
 }
+
+#[test]
+fn test_restored_cursor_without_a_saved_one() {
+    for restore in ["\x1b8", "\x1b[u", "\x1b[?1048l", "\x1b[?1049l", "\x1bc\x1b8"] {
+        let mut h = ScreenTestHarness::new();
+        h.reset();
+        h.push(b"a");
+        h.push_str(restore);
+        h.push(b"\x1b[2;1Hb");
+        let cell = h.get_cell(1, 0);
+        assert!(cell.fg.is_default_fg() && cell.bg.is_default_bg(), "{restore:?}");
+    }
+}
+
+#[test]
+fn test_new_cells_have_only_the_colors() {
+    for input in ["\x1b[25;1H\x1b[7;4;9;41mx\n", "\x1b[7;4;9;41m\x1b[25;1H\x1b[L", "\x1b[7;4;9;41m\x1b[S", "\x1b[25;1Hx\x1b[7;4;9;41m\x1b[25;1H\x1b[@"] {
+        let mut h = ScreenTestHarness::new();
+        h.reset();
+        h.push_str(input);
+        let cell = h.get_cell(24, 0);
+        assert!(!cell.attrs.reverse() && cell.attrs.underline() == 0 && !cell.attrs.strike(), "{input:?}");
+        assert_eq!(cell.bg.get_index(), Some(1), "{input:?}");
+    }
+}
+
+#[test]
+fn test_character_widths() {
+    let mut h = ScreenTestHarness::new();
+    h.reset();
+    for (text, width) in [("🥹", 2), ("🫠", 2), ("🛜", 2), ("☰", 2), ("✔", 1), ("❤", 1), ("한", 2), ("🇰", 1), ("é", 1)] {
+        h.push_str(&format!("\x1b[H\x1b[2J{text}|"));
+        assert_eq!(h.get_cell(0, width).chars[0], '|' as u32, "{text}");
+    }
+}

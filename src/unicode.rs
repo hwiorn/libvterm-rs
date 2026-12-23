@@ -342,9 +342,8 @@ static BMP_WIDE_BITMAP: [u8; 8192] = {
         }
     }
 
-    // Hangul Jamo
+    // East_Asian_Width W and F of Unicode 17.0
     set_range(&mut bitmap, 0x1100, 0x115F);
-    // Miscellaneous symbols
     set_range(&mut bitmap, 0x231A, 0x231B);
     set_range(&mut bitmap, 0x2329, 0x232A);
     set_range(&mut bitmap, 0x23E9, 0x23EC);
@@ -352,8 +351,10 @@ static BMP_WIDE_BITMAP: [u8; 8192] = {
     set_range(&mut bitmap, 0x23F3, 0x23F3);
     set_range(&mut bitmap, 0x25FD, 0x25FE);
     set_range(&mut bitmap, 0x2614, 0x2615);
+    set_range(&mut bitmap, 0x2630, 0x2637);
     set_range(&mut bitmap, 0x2648, 0x2653);
     set_range(&mut bitmap, 0x267F, 0x267F);
+    set_range(&mut bitmap, 0x268A, 0x268F);
     set_range(&mut bitmap, 0x2693, 0x2693);
     set_range(&mut bitmap, 0x26A1, 0x26A1);
     set_range(&mut bitmap, 0x26AA, 0x26AB);
@@ -366,75 +367,39 @@ static BMP_WIDE_BITMAP: [u8; 8192] = {
     set_range(&mut bitmap, 0x26F5, 0x26F5);
     set_range(&mut bitmap, 0x26FA, 0x26FA);
     set_range(&mut bitmap, 0x26FD, 0x26FD);
-    set_range(&mut bitmap, 0x2702, 0x2702);
     set_range(&mut bitmap, 0x2705, 0x2705);
-    set_range(&mut bitmap, 0x2708, 0x270D);
-    set_range(&mut bitmap, 0x270F, 0x270F);
-    set_range(&mut bitmap, 0x2712, 0x2712);
-    set_range(&mut bitmap, 0x2714, 0x2714);
-    set_range(&mut bitmap, 0x2716, 0x2716);
-    set_range(&mut bitmap, 0x271D, 0x271D);
-    set_range(&mut bitmap, 0x2721, 0x2721);
+    set_range(&mut bitmap, 0x270A, 0x270B);
     set_range(&mut bitmap, 0x2728, 0x2728);
-    set_range(&mut bitmap, 0x2733, 0x2734);
-    set_range(&mut bitmap, 0x2744, 0x2744);
-    set_range(&mut bitmap, 0x2747, 0x2747);
     set_range(&mut bitmap, 0x274C, 0x274C);
     set_range(&mut bitmap, 0x274E, 0x274E);
     set_range(&mut bitmap, 0x2753, 0x2755);
     set_range(&mut bitmap, 0x2757, 0x2757);
-    set_range(&mut bitmap, 0x2763, 0x2764);
     set_range(&mut bitmap, 0x2795, 0x2797);
-    set_range(&mut bitmap, 0x27A1, 0x27A1);
     set_range(&mut bitmap, 0x27B0, 0x27B0);
     set_range(&mut bitmap, 0x27BF, 0x27BF);
-    set_range(&mut bitmap, 0x2934, 0x2935);
-    set_range(&mut bitmap, 0x2B05, 0x2B07);
     set_range(&mut bitmap, 0x2B1B, 0x2B1C);
     set_range(&mut bitmap, 0x2B50, 0x2B50);
     set_range(&mut bitmap, 0x2B55, 0x2B55);
-    // CJK Radicals Supplement
     set_range(&mut bitmap, 0x2E80, 0x2E99);
     set_range(&mut bitmap, 0x2E9B, 0x2EF3);
-    // Kangxi Radicals
     set_range(&mut bitmap, 0x2F00, 0x2FD5);
-    // Ideographic Description Characters
-    set_range(&mut bitmap, 0x2FF0, 0x2FFB);
-    // CJK Symbols and Punctuation
-    set_range(&mut bitmap, 0x3000, 0x303E);
-    // Hiragana
+    set_range(&mut bitmap, 0x2FF0, 0x303E);
     set_range(&mut bitmap, 0x3041, 0x3096);
-    // Katakana
     set_range(&mut bitmap, 0x3099, 0x30FF);
-    // Bopomofo
     set_range(&mut bitmap, 0x3105, 0x312F);
-    // Hangul Compatibility Jamo
     set_range(&mut bitmap, 0x3131, 0x318E);
-    // Kanbun
-    set_range(&mut bitmap, 0x3190, 0x31E3);
-    // Katakana Phonetic Extensions
-    set_range(&mut bitmap, 0x31F0, 0x321E);
-    // Enclosed CJK Letters and Months
+    set_range(&mut bitmap, 0x3190, 0x31E5);
+    set_range(&mut bitmap, 0x31EF, 0x321E);
     set_range(&mut bitmap, 0x3220, 0x3247);
-    set_range(&mut bitmap, 0x3250, 0x4DBF);
-    // CJK Unified Ideographs
-    set_range(&mut bitmap, 0x4E00, 0x9FFF);
-    // Yi Syllables
-    set_range(&mut bitmap, 0xA000, 0xA48C);
+    set_range(&mut bitmap, 0x3250, 0xA48C);
     set_range(&mut bitmap, 0xA490, 0xA4C6);
-    // Hangul Jamo Extended-A
     set_range(&mut bitmap, 0xA960, 0xA97C);
-    // Hangul Syllables
     set_range(&mut bitmap, 0xAC00, 0xD7A3);
-    // CJK Compatibility Ideographs
     set_range(&mut bitmap, 0xF900, 0xFAFF);
-    // Vertical Forms
     set_range(&mut bitmap, 0xFE10, 0xFE19);
-    // CJK Compatibility Forms
     set_range(&mut bitmap, 0xFE30, 0xFE52);
     set_range(&mut bitmap, 0xFE54, 0xFE66);
     set_range(&mut bitmap, 0xFE68, 0xFE6B);
-    // Halfwidth and Fullwidth Forms
     set_range(&mut bitmap, 0xFF01, 0xFF60);
     set_range(&mut bitmap, 0xFFE0, 0xFFE6);
 
@@ -547,22 +512,27 @@ static SMP_COMBINING: &[Interval] = &[
 
 /// SMP wide characters (codepoints >= 0x10000)
 static SMP_WIDE: &[Interval] = &[
-    // Tangut
-    Interval::new(0x16FE0, 0x16FE3),
-    Interval::new(0x17000, 0x187F7),
-    Interval::new(0x18800, 0x18CD5),
-    Interval::new(0x18D00, 0x18D08),
-    // Tangut Supplement
-    Interval::new(0x1B000, 0x1B11E),
+    // East_Asian_Width W and F of Unicode 17.0
+    Interval::new(0x16FE0, 0x16FE4),
+    Interval::new(0x16FF0, 0x16FF6),
+    Interval::new(0x17000, 0x18CD5),
+    Interval::new(0x18CFF, 0x18D1E),
+    Interval::new(0x18D80, 0x18DF2),
+    Interval::new(0x1AFF0, 0x1AFF3),
+    Interval::new(0x1AFF5, 0x1AFFB),
+    Interval::new(0x1AFFD, 0x1AFFE),
+    Interval::new(0x1B000, 0x1B122),
+    Interval::new(0x1B132, 0x1B132),
     Interval::new(0x1B150, 0x1B152),
+    Interval::new(0x1B155, 0x1B155),
     Interval::new(0x1B164, 0x1B167),
     Interval::new(0x1B170, 0x1B2FB),
-    // Emoji
+    Interval::new(0x1D300, 0x1D356),
+    Interval::new(0x1D360, 0x1D376),
     Interval::new(0x1F004, 0x1F004),
     Interval::new(0x1F0CF, 0x1F0CF),
     Interval::new(0x1F18E, 0x1F18E),
     Interval::new(0x1F191, 0x1F19A),
-    Interval::new(0x1F1E6, 0x1F1FF),
     Interval::new(0x1F200, 0x1F202),
     Interval::new(0x1F210, 0x1F23B),
     Interval::new(0x1F240, 0x1F248),
@@ -589,23 +559,22 @@ static SMP_WIDE: &[Interval] = &[
     Interval::new(0x1F680, 0x1F6C5),
     Interval::new(0x1F6CC, 0x1F6CC),
     Interval::new(0x1F6D0, 0x1F6D2),
-    Interval::new(0x1F6D5, 0x1F6D7),
+    Interval::new(0x1F6D5, 0x1F6D8),
+    Interval::new(0x1F6DC, 0x1F6DF),
     Interval::new(0x1F6EB, 0x1F6EC),
     Interval::new(0x1F6F4, 0x1F6FC),
     Interval::new(0x1F7E0, 0x1F7EB),
+    Interval::new(0x1F7F0, 0x1F7F0),
     Interval::new(0x1F90C, 0x1F93A),
     Interval::new(0x1F93C, 0x1F945),
-    Interval::new(0x1F947, 0x1F978),
-    Interval::new(0x1F97A, 0x1F9CB),
-    Interval::new(0x1F9CD, 0x1F9FF),
-    Interval::new(0x1FA70, 0x1FA74),
-    Interval::new(0x1FA78, 0x1FA7A),
-    Interval::new(0x1FA80, 0x1FA86),
-    Interval::new(0x1FA90, 0x1FAA8),
-    Interval::new(0x1FAB0, 0x1FAB6),
-    Interval::new(0x1FAC0, 0x1FAC2),
-    Interval::new(0x1FAD0, 0x1FAD6),
-    // CJK Unified Ideographs Extension B-G
+    Interval::new(0x1F947, 0x1F9FF),
+    Interval::new(0x1FA70, 0x1FA7C),
+    Interval::new(0x1FA80, 0x1FA8A),
+    Interval::new(0x1FA8E, 0x1FAC6),
+    Interval::new(0x1FAC8, 0x1FAC8),
+    Interval::new(0x1FACD, 0x1FADC),
+    Interval::new(0x1FADF, 0x1FAEA),
+    Interval::new(0x1FAEF, 0x1FAF8),
     Interval::new(0x20000, 0x2FFFD),
     Interval::new(0x30000, 0x3FFFD),
 ];

@@ -392,11 +392,10 @@ impl ScreenPen {
         self.attrs = (self.attrs & ((1 << Self::LINK_SHIFT) - 1)) | (u32::from(link) << Self::LINK_SHIFT);
     }
 
-    /// The same for cells without text.
+    /// The pen of cells without text: only the colors stay.
     #[inline(always)]
-    fn blank(mut self) -> Self {
-        self.set_link(0);
-        self
+    fn blank(self) -> Self {
+        Self { fg: self.fg, bg: self.bg, ..Default::default() }
     }
 
     #[inline(always)]
@@ -1336,11 +1335,7 @@ impl VTermScreen {
     }
 
     pub fn erase(&mut self, rect: VTermRect, selective: bool) -> bool {
-        let erase_pen = ScreenPen {
-            fg: self.pen.fg,
-            bg: self.pen.bg,
-            ..Default::default()
-        };
+        let erase_pen = self.pen.blank();
 
         let start_row = rect.start_row.max(0) as usize;
         let end_row = rect.end_row.min(self.rows) as usize;

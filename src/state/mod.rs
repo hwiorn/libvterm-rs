@@ -321,6 +321,16 @@ pub struct SavedState {
     pub cursor_shape: u8,
 }
 
+impl SavedState {
+    /// What is restored on each screen when nothing was saved: the default colors.
+    fn unsaved(fg: VTermColor, bg: VTermColor) -> [Self; 2] {
+        let mut saved = Self::default();
+        saved.pen.fg = fg;
+        saved.pen.bg = bg;
+        [saved.clone(), saved]
+    }
+}
+
 impl Default for SavedState {
     fn default() -> Self {
         Self {
@@ -577,7 +587,7 @@ impl VTermState {
             colors,
             bold_is_highbright: false,
             protected_cell: false,
-            saved: Default::default(),
+            saved: SavedState::unsaved(default_fg, default_bg),
             primary_pos: VTermPos::default(),
             wrapping: false,
             tmp: TempState::default(),
@@ -681,7 +691,7 @@ impl VTermState {
         self.protected_cell = false;
 
         if hard {
-            self.saved = Default::default();
+            self.saved = SavedState::unsaved(self.default_fg, self.default_bg);
 
             // Reset tab stops (every 8 columns) - O(1) fill
             self.tabstops.fill(0x01);
@@ -839,6 +849,14 @@ impl VTermState {
             unsafe {
                 self.default_bg.type_ =
                     (self.default_bg.type_ & !VTERM_COLOR_DEFAULT_MASK) | VTERM_COLOR_DEFAULT_BG;
+            }
+        }
+        for saved in &mut self.saved {
+            if saved.pen.fg.is_default_fg() {
+                saved.pen.fg = self.default_fg;
+            }
+            if saved.pen.bg.is_default_bg() {
+                saved.pen.bg = self.default_bg;
             }
         }
     }

@@ -666,6 +666,8 @@ impl VTermState {
         self.protected_cell = false;
 
         if hard {
+            self.saved = Default::default();
+
             // Reset tab stops (every 8 columns) - O(1) fill
             self.tabstops.fill(0x01);
 

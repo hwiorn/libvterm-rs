@@ -289,9 +289,18 @@ fn pending_wrap_survives_what_does_not_move_the_cursor() {
         t.write("0123").write(sequence).write("X");
         assert_eq!(t.rows(), ["0123", "X"], "{sequence:?}");
     }
-    for sequence in ["\x1b[?6h", "\x1b[?7l", "\x1b[D\x1b[C"] {
+    for sequence in ["\x1b[?6h", "\x1b[?7l", "\x1b7\x1b[?7l\x1b8", "\x1b[D\x1b[C"] {
         let mut t = Terminal::new(2, 4);
         t.write("0123").write(sequence).write("X");
         assert_eq!(t.rows()[1], "", "{sequence:?}");
     }
+}
+
+#[test]
+fn full_reset_on_the_alternate_screen_clears_the_primary_one() {
+    let mut t = Terminal::new(3, 8);
+    t.write("old\x1b[?1049hvim\x1bcnew");
+    assert_eq!(t.rows(), ["new", "", ""]);
+    t.write("\x1b[?1049hvim\x1b[?1049l");
+    assert_eq!(t.rows(), ["new", "", ""]);
 }

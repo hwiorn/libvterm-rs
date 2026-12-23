@@ -745,7 +745,7 @@ fn dec_special_graphics(b: u8) -> u32 {
     }
 
     /// Set a terminal property (bool)
-    fn settermprop_bool(&mut self, prop: VTermProp, val: bool) -> c_int {
+    pub(crate) fn settermprop_bool(&mut self, prop: VTermProp, val: bool) -> c_int {
         let mut value = VTermValue {
             boolean: val as c_int,
         };
@@ -872,7 +872,7 @@ fn dec_special_graphics(b: u8) -> u32 {
             self.setpenattr_col(crate::pen::VTermAttr::Background, self.pen.bg);
 
             self.update_cursor(&oldpos, true);
-            self.at_phantom = saved.at_phantom;
+            self.at_phantom = saved.at_phantom && self.mode.autowrap;
         }
     }
 

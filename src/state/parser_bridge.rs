@@ -85,7 +85,10 @@ unsafe extern "C" fn on_escape(bytes: *const c_char, len: usize, user: *mut c_vo
             1
         }
         b'c' => {
-            // RIS - Reset to Initial State
+            // RIS - Reset to Initial State, which shows the primary screen
+            if state.lineinfo_idx != super::BUFIDX_PRIMARY {
+                state.settermprop_bool(super::VTermProp::AltScreen, false);
+            }
             state.reset(true);
             let full = crate::types::VTermRect {
                 start_row: 0,

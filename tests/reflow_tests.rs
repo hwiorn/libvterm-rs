@@ -248,6 +248,13 @@ fn restored_cursor_still_wraps() {
     let mut t = Terminal::new(3, 8);
     t.write("01234567\x1b[?1049hvim\x1b[?1049lX");
     assert_eq!(t.rows(), ["01234567", "X", ""]);
+    for text in ["01234567", "012345한"] {
+        for rows in [3, 4] {
+            let mut t = Terminal::new(3, 8);
+            t.write(text).write("\x1b[?1049hvim").resize(rows, 8).write("\x1b[?1049lX");
+            assert_eq!(t.rows()[..2], [text, "X"], "{rows} rows");
+        }
+    }
     let mut t = Terminal::new(3, 8);
     t.write("01234567\x1b[?1049hvim").resize(3, 6).write("\x1b[?1049lX");
     assert_eq!(t.rows(), ["012345", "67X", ""]);

@@ -396,7 +396,8 @@ unsafe extern "C" fn on_resize(rows: c_int, cols: c_int, user: *mut c_void) -> c
     for saved in &mut state.saved {
         saved.pos.row = saved.pos.row.min(rows - 1);
         saved.pos.col = saved.pos.col.min(cols - 1);
-        saved.at_phantom &= saved.pos.col == cols - 1;
+        // The cursor stays on the first half of a wide character at the end.
+        saved.at_phantom &= saved.pos.col + 2 >= cols;
     }
 
     for lineinfo in state.lineinfos.iter_mut().flatten() {

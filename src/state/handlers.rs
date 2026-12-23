@@ -866,6 +866,7 @@ fn dec_special_graphics(b: u8) -> u32 {
             self.setpenattr_bool(crate::pen::VTermAttr::Reverse, self.pen.reverse);
             self.setpenattr_bool(crate::pen::VTermAttr::Conceal, self.pen.conceal);
             self.setpenattr_bool(crate::pen::VTermAttr::Strike, self.pen.strike);
+            self.setpenattr_bool(crate::pen::VTermAttr::Overline, self.pen.overline);
             self.setpenattr_int(crate::pen::VTermAttr::Font, self.pen.font as c_int);
             self.setpenattr_int(crate::pen::VTermAttr::Baseline, self.pen.baseline as c_int);
             self.setpenattr_col(crate::pen::VTermAttr::Foreground, self.pen.fg);
@@ -1755,6 +1756,7 @@ fn dec_special_graphics(b: u8) -> u32 {
             self.setpenattr_bool(crate::pen::VTermAttr::Reverse, false);
             self.setpenattr_bool(crate::pen::VTermAttr::Conceal, false);
             self.setpenattr_bool(crate::pen::VTermAttr::Strike, false);
+            self.setpenattr_bool(crate::pen::VTermAttr::Overline, false);
             self.setpenattr_int(crate::pen::VTermAttr::Font, 0);
             self.setpenattr_bool(crate::pen::VTermAttr::Small, false);
             self.setpenattr_int(crate::pen::VTermAttr::Baseline, 0);
@@ -1781,6 +1783,7 @@ fn dec_special_graphics(b: u8) -> u32 {
                     self.setpenattr_bool(crate::pen::VTermAttr::Reverse, false);
                     self.setpenattr_bool(crate::pen::VTermAttr::Conceal, false);
                     self.setpenattr_bool(crate::pen::VTermAttr::Strike, false);
+                    self.setpenattr_bool(crate::pen::VTermAttr::Overline, false);
                     self.setpenattr_int(crate::pen::VTermAttr::Font, 0);
                     self.setpenattr_bool(crate::pen::VTermAttr::Small, false);
                     self.setpenattr_int(crate::pen::VTermAttr::Baseline, 0);
@@ -1903,6 +1906,10 @@ fn dec_special_graphics(b: u8) -> u32 {
                     // Default background
                     self.pen.bg = self.default_bg;
                     self.setpenattr_col(crate::pen::VTermAttr::Background, self.pen.bg);
+                }
+                53 | 55 => {
+                    self.pen.overline = arg == 53;
+                    self.setpenattr_bool(crate::pen::VTermAttr::Overline, self.pen.overline);
                 }
                 58 => {
                     // Extended underline color

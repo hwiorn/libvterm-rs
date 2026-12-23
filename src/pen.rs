@@ -23,10 +23,11 @@ pub enum VTermAttr {
     Small = 11,
     Baseline = 12,
     UnderlineColor = 13,
+    Overline = 14,
 }
 
 /// Number of attributes
-pub const VTERM_N_ATTRS: c_int = 14;
+pub const VTERM_N_ATTRS: c_int = 15;
 
 /// Value type enumeration
 #[repr(C)]
@@ -109,6 +110,7 @@ pub struct VTermPen {
     pub reverse: bool,
     pub conceal: bool,
     pub strike: bool,
+    pub overline: bool,
     pub font: u32,
     pub small: bool,
     pub baseline: u32,
@@ -174,6 +176,7 @@ pub fn get_attr_type(attr: VTermAttr) -> VTermValueType {
         VTermAttr::Reverse => VTermValueType::Bool,
         VTermAttr::Conceal => VTermValueType::Bool,
         VTermAttr::Strike => VTermValueType::Bool,
+        VTermAttr::Overline => VTermValueType::Bool,
         VTermAttr::Font => VTermValueType::Int,
         VTermAttr::Foreground => VTermValueType::Color,
         VTermAttr::Background => VTermValueType::Color,

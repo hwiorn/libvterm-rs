@@ -900,3 +900,13 @@ fn test_underline_color() {
     let indexed = Some((None, Some(3)));
     assert_eq!(colors, [Some((Some((255, 0, 9)), None)), indexed, indexed, None, None]);
 }
+
+#[test]
+fn test_overline() {
+    let mut h = ScreenTestHarness::new();
+    h.reset();
+    h.push(b"\x1b[53mA\x1b7\x1b[55mB\x1b8C\x1b[0mD\x1b[9mE");
+    let overline: Vec<_> = (0..5).map(|col| h.get_cell(0, col).attrs.overline()).collect();
+    // C replaces B after the cursor was restored with its pen.
+    assert_eq!(overline, [true, true, false, false, false]);
+}

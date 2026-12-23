@@ -730,6 +730,9 @@ impl VTermState {
         self.pen.strike = false;
         self.call_setpenattr(VTermAttr::Strike, VTermValue { boolean: 0 });
 
+        self.pen.overline = false;
+        self.call_setpenattr(VTermAttr::Overline, VTermValue { boolean: 0 });
+
         self.pen.font = 0;
         self.call_setpenattr(VTermAttr::Font, VTermValue { number: 0 });
 
@@ -1523,6 +1526,10 @@ pub extern "C" fn vterm_state_get_penattr(
             }
             VTermAttr::Conceal => {
                 (*val).boolean = pen.conceal as c_int;
+                1
+            }
+            VTermAttr::Overline => {
+                (*val).boolean = pen.overline as c_int;
                 1
             }
             VTermAttr::Strike => {

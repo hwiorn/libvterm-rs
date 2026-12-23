@@ -60,9 +60,10 @@ pub enum VTermAttrMask {
     Small = 1 << 10,
     Baseline = 1 << 11,
     UnderlineColor = 1 << 12,
+    Overline = 1 << 13,
 }
 
-pub const VTERM_ALL_ATTRS_MASK: u32 = (1 << 13) - 1;
+pub const VTERM_ALL_ATTRS_MASK: u32 = (1 << 14) - 1;
 
 // ============================================================================
 // Screen Cell Attributes
@@ -76,7 +77,7 @@ pub struct VTermScreenCellAttrs {
 }
 
 impl VTermScreenCellAttrs {
-    // Bit layout (total 19 bits used of 32):
+    // Bit layout (total 20 bits used of 32):
     // Bit 0:     bold (1 bit)
     // Bits 1-3:  underline (3 bits) - supports 0-7, need 0-5 for none/single/double/curly/dotted/dashed
     // Bit 4:     italic (1 bit)
@@ -89,6 +90,7 @@ impl VTermScreenCellAttrs {
     // Bits 14-15: dhl (2 bits)
     // Bit 16:    small (1 bit)
     // Bits 17-18: baseline (2 bits)
+    // Bit 19:    overline (1 bit)
 
     pub fn bold(&self) -> bool {
         (self.flags & 0x01) != 0
@@ -205,6 +207,13 @@ impl VTermScreenCellAttrs {
     pub fn set_baseline(&mut self, v: u8) {
         self.flags = (self.flags & !(0x03 << 17)) | (((v & 0x03) as u32) << 17);
     }
+
+    pub fn overline(&self) -> bool {
+        (self.flags & (1 << 19)) != 0
+    }
+    pub fn set_overline(&mut self, v: bool) {
+        self.flags = (self.flags & !(1 << 19)) | ((v as u32) << 19);
+    }
 }
 
 // ============================================================================
@@ -247,7 +256,7 @@ impl Default for VTermScreenCell {
 
 /// Packed pen attributes in a single u32 for cache efficiency.
 /// 
-/// Bit layout (19 bits used):
+/// Bit layout (21 bits used):
 /// - Bits 0:     bold (1 bit)
 /// - Bits 1-3:   underline (3 bits, 0-5)
 /// - Bit 4:      italic (1 bit)
@@ -261,6 +270,7 @@ impl Default for VTermScreenCell {
 /// - Bit 16:     protected_cell (1 bit)
 /// - Bit 17:     dwl (1 bit)
 /// - Bits 18-19: dhl (2 bits, 0-3)
+/// - Bit 20:     overline (1 bit)
 #[derive(Debug, Clone, Copy)]
 struct ScreenPen {
     fg: VTermColor,
@@ -298,6 +308,7 @@ impl ScreenPen {
     const DWL_BIT: u32 = 17;
     const DHL_SHIFT: u32 = 18;
     const DHL_MASK: u32 = 0x03;
+    const OVERLINE_BIT: u32 = 20;
 
     #[inline(always)]
     fn bold(&self) -> bool {
@@ -357,6 +368,16 @@ impl ScreenPen {
     fn set_conceal(&mut self, v: bool) {
         if v { self.attrs |= 1 << Self::CONCEAL_BIT; } 
         else { self.attrs &= !(1 << Self::CONCEAL_BIT); }
+    }
+
+    #[inline(always)]
+    fn overline(&self) -> bool {
+        (self.attrs & (1 << Self::OVERLINE_BIT)) != 0
+    }
+
+    #[inline(always)]
+    fn set_overline(&mut self, v: bool) {
+        self.attrs = (self.attrs & !(1 << Self::OVERLINE_BIT)) | ((v as u32) << Self::OVERLINE_BIT);
     }
 
     #[inline(always)]
@@ -952,6 +973,7 @@ impl VTermScreen {
         cell.attrs.set_reverse(internal.pen.reverse());
         cell.attrs.set_conceal(internal.pen.conceal());
         cell.attrs.set_strike(internal.pen.strike());
+        cell.attrs.set_overline(internal.pen.overline());
         cell.attrs.set_font(internal.pen.font());
         cell.attrs.set_small(internal.pen.small());
         cell.attrs.set_baseline(internal.pen.baseline());
@@ -1364,6 +1386,7 @@ impl VTermScreen {
                 crate::pen::VTermAttr::Reverse => self.pen.set_reverse(val.boolean != 0),
                 crate::pen::VTermAttr::Conceal => self.pen.set_conceal(val.boolean != 0),
                 crate::pen::VTermAttr::Strike => self.pen.set_strike(val.boolean != 0),
+                crate::pen::VTermAttr::Overline => self.pen.set_overline(val.boolean != 0),
                 crate::pen::VTermAttr::Font => self.pen.set_font(val.number as u8),
                 crate::pen::VTermAttr::Foreground => self.pen.fg = val.color,
                 crate::pen::VTermAttr::Background => self.pen.bg = val.color,

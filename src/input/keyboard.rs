@@ -162,7 +162,7 @@ static KEYCODES_KP: [Keycode; 18] = [
     Keycode::keypad(b'-', b'm'),  // KP_MINUS
     Keycode::keypad(b'.', b'n'),  // KP_PERIOD
     Keycode::keypad(b'/', b'o'),  // KP_DIVIDE
-    Keycode::keypad(b'\n', b'M'), // KP_ENTER
+    Keycode::keypad(b'\r', b'M'), // KP_ENTER, as Enter
     Keycode::keypad(b'=', b'X'),  // KP_EQUAL
 ];
 

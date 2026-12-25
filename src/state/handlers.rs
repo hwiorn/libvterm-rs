@@ -659,43 +659,43 @@ fn dec_special_graphics(b: u8) -> u32 {
                 continue;
             }
 
-            // Handle line wrapping
-            if self.at_phantom || self.pos.col + width > self.this_row_width() {
-                self.wrap();
-            }
-
-            // Insert mode handling
-            if self.mode.insert {
-                let rect = VTermRect {
-                    start_row: self.pos.row,
-                    end_row: self.pos.row + 1,
-                    start_col: self.pos.col,
-                    end_col: self.this_row_width(),
-                };
-                self.scroll(rect, 0, -width);
-            }
-
-            // Output the glyph
-            let chars = [codepoint, 0, 0, 0, 0, 0];
-            self.putglyph(&chars, width, self.pos);
-
+            self.combine_pos = self.put_character(&[codepoint, 0, 0, 0, 0, 0], width);
             self.combine_chars.clear();
             self.combine_chars.push(codepoint);
             self.combine_width = width;
-            self.combine_pos = self.pos;
-
-            // Move cursor
-            if self.pos.col + width >= self.this_row_width() {
-                if self.mode.autowrap {
-                    self.at_phantom = true;
-                }
-            } else {
-                self.pos.col += width;
-            }
         }
 
         self.update_cursor(&oldpos, false);
         eaten
+    }
+
+    /// Write a character of WIDTH columns at the cursor and move on. Returns where it is.
+    fn put_character(&mut self, chars: &[u32], width: c_int) -> VTermPos {
+        if self.at_phantom || self.pos.col + width > self.this_row_width() {
+            self.wrap();
+        }
+
+        if self.mode.insert {
+            let rect = VTermRect {
+                start_row: self.pos.row,
+                end_row: self.pos.row + 1,
+                start_col: self.pos.col,
+                end_col: self.this_row_width(),
+            };
+            self.scroll(rect, 0, -width);
+        }
+
+        let pos = self.pos;
+        self.putglyph(chars, width, pos);
+
+        if pos.col + width >= self.this_row_width() {
+            if self.mode.autowrap {
+                self.at_phantom = true;
+            }
+        } else {
+            self.pos.col += width;
+        }
+        pos
     }
 
     #[inline]
@@ -1516,28 +1516,21 @@ fn dec_special_graphics(b: u8) -> u32 {
                 self.at_phantom = false;
             }
             0x62 => {
-                // REP - Repeat
+                // REP - Repeat the last character as if it was written again
                 let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
-                let row_width = self.this_row_width();
-                let len = self.combine_chars.len().min(16);
                 let width = self.combine_width;
+                let len = self.combine_chars.len().min(16);
 
-                // Guard against combine_width <= 0 (e.g. REP before any printable char or after
-                // RIS / zero-width char), which would otherwise spin forever in `pos.col += 0`.
+                // There is nothing to repeat before any character or after RIS.
                 if len > 0 && width > 0 {
-                    let target_col = self.pos.col.saturating_add(count as c_int).min(row_width);
                     let mut chars = [0u32; 16];
                     chars[..len].copy_from_slice(&self.combine_chars[..len]);
-
-                    while self.pos.col < target_col {
-                        self.putglyph(&chars[..len], width, self.pos);
-                        self.pos.col += width;
+                    // More than this only fills the screen again.
+                    let most = self.rows.saturating_mul(self.cols);
+                    for _ in 0..(count as c_int).min(most) {
+                        self.combine_pos = self.put_character(&chars[..len], width);
                     }
-
-                    if self.pos.col + width >= row_width && self.mode.autowrap {
-                        self.at_phantom = true;
-                        cancel_phantom = false;
-                    }
+                    cancel_phantom = false;
                 }
             }
             0x63 => {

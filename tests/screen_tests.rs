@@ -1069,3 +1069,27 @@ fn test_cells_move_outside_of_the_scrolling_rows() {
     assert_eq!(row("\x1b[?69h\x1b[3;9s\x1b[1;2H\x1b[@"), "abcd");
     assert_eq!(row("\x1b[?69h\x1b[1;3s\x1b[1;2H\x1b[@"), "a bd");
 }
+
+#[test]
+fn test_repeat_writes_like_text() {
+    // REP is the same as the character written again.
+    for (cols, repeated, written) in [
+        (10, "abcdefghi\x1b[3bz", "abcdefghiiiiz"),
+        (10, "a\x1b[8bz", "aaaaaaaaaz"),
+        (10, "a\x1b[9bz", "aaaaaaaaaaz"),
+        (10, "a\x1b[25bz", "aaaaaaaaaaaaaaaaaaaaaaaaaaz"),
+        (10, "\u{d55c}\x1b[2bz", "\u{d55c}\u{d55c}\u{d55c}z"),
+        (9, "\u{d55c}\x1b[5bz", "\u{d55c}\u{d55c}\u{d55c}\u{d55c}\u{d55c}\u{d55c}z"),
+        (10, "xy\x1b[1;1H\x1b[4ha\x1b[2bz", "xy\x1b[1;1H\x1b[4haaaz"),
+        (10, "\x1b[?7la\x1b[12bz", "\x1b[?7laaaaaaaaaaaaaz"),
+        (10, "e\u{301}\x1b[2bz", "e\u{301}e\u{301}e\u{301}z"),
+    ] {
+        let show = |text: &str| {
+            let mut h = ScreenTestHarness::with_size(4, cols);
+            h.push(text.as_bytes());
+            let rows: Vec<_> = (0..4).map(|row| h.get_row_text(row)).collect();
+            rows
+        };
+        assert_eq!(show(repeated), show(written), "{repeated:?} in {cols} columns");
+    }
+}

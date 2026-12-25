@@ -149,6 +149,12 @@ impl VTermState {
         true
     }
 
+    /// Whether cells can move sideways at the cursor, for which the rows of the scrolling
+    /// region do not matter.
+    fn is_cursor_between_side_margins(&self) -> bool {
+        (self.scrollregion_left()..self.scrollregion_right()).contains(&self.pos.col)
+    }
+
     /// Set a column tab stop
     pub fn set_col_tabstop(&mut self, col: c_int) {
         if col >= 0 && (col as usize) < self.cols as usize {
@@ -1319,7 +1325,7 @@ fn dec_special_graphics(b: u8) -> u32 {
             0x40 => {
                 // ICH - Insert Character
                 let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
-                if self.is_cursor_in_scrollregion() {
+                if self.is_cursor_between_side_margins() {
                     let rect = VTermRect {
                         start_row: self.pos.row,
                         end_row: self.pos.row + 1,
@@ -1445,7 +1451,7 @@ fn dec_special_graphics(b: u8) -> u32 {
             0x50 => {
                 // DCH - Delete Character
                 let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
-                if self.is_cursor_in_scrollregion() {
+                if self.is_cursor_between_side_margins() {
                     let rect = VTermRect {
                         start_row: self.pos.row,
                         end_row: self.pos.row + 1,

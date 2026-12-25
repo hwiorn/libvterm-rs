@@ -1053,3 +1053,19 @@ fn test_selective_erase_keeps_or_blanks_whole_characters() {
     assert_eq!(protected("\x1b[1;2H\x1b[?K"), "\u{d55c}>......");
     assert_eq!(protected("\x1b[1;1H\x1b[?1K"), "\u{d55c}>\u{ae00}>ab..");
 }
+
+#[test]
+fn test_cells_move_outside_of_the_scrolling_rows() {
+    let row = |bytes: &str| {
+        let mut h = ScreenTestHarness::new();
+        h.reset();
+        h.push(b"\x1b[4;5r\x1b[1;1Habcd\x1b[1;2H");
+        h.push_str(bytes);
+        h.get_row_text(0)
+    };
+    assert_eq!(row("\x1b[2@"), "a  bcd");
+    assert_eq!(row("\x1b[2P"), "ad");
+    // Left and right margins still count.
+    assert_eq!(row("\x1b[?69h\x1b[3;9s\x1b[1;2H\x1b[@"), "abcd");
+    assert_eq!(row("\x1b[?69h\x1b[1;3s\x1b[1;2H\x1b[@"), "a bd");
+}

@@ -983,3 +983,45 @@ fn test_character_widths() {
         assert_eq!(h.get_cell(0, width).chars[0], '|' as u32, "{text}");
     }
 }
+
+#[test]
+fn test_halves_of_wide_characters_are_blank() {
+    // Two wide characters and "ab"; what is left of a character that is cut is blank.
+    let row = |bytes: &[u8]| -> String {
+        let mut h = ScreenTestHarness::new();
+        h.reset();
+        h.push_str("\u{d55c}\u{ae00}ab");
+        h.push(bytes);
+        (0..10)
+            .map(|col| match h.get_cell(0, col).chars[0] {
+                0 => '.',
+                u32::MAX => '>',
+                c => char::from_u32(c).unwrap(),
+            })
+            .collect()
+    };
+    assert_eq!(row(b""), "\u{d55c}>\u{ae00}>ab....");
+    assert_eq!(row(b"\x1b[1;2H\x1b[P"), ".\u{ae00}>ab.....");
+    assert_eq!(row(b"\x1b[1;1H\x1b[P"), ".\u{ae00}>ab.....");
+    assert_eq!(row(b"\x1b[1;2H\x1b[2P"), "..ab......");
+    assert_eq!(row(b"\x1b[1;2H\x1b[3P"), ".ab.......");
+    assert_eq!(row(b"\x1b[1;2H\x1b[@"), "...\u{ae00}>ab...");
+    assert_eq!(row(b"\x1b[1;2H\x1b[4hx"), ".x.\u{ae00}>ab...");
+    // Whole characters stay whole.
+    assert_eq!(row(b"\x1b[1;1H\x1b[2P"), "\u{ae00}>ab......");
+    assert_eq!(row(b"\x1b[1;3H\x1b[2@"), "\u{d55c}>..\u{ae00}>ab..");
+}
+
+#[test]
+fn test_wide_characters_at_margins_are_not_cut() {
+    // Rows move between a left and a right margin that cut the characters.
+    let mut h = ScreenTestHarness::new();
+    h.reset();
+    h.push_str("\u{d55c}\u{ae00}\r\n\u{ac00}\u{b098}");
+    h.push(b"\x1b[?69h\x1b[2;3s\x1b[1;2H\x1b[M");
+    for row in 0..2 {
+        for col in 0..6 {
+            assert_ne!(h.get_cell(row, col).chars[0], u32::MAX, "{row} {col}");
+        }
+    }
+}

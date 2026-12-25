@@ -857,6 +857,45 @@ impl VTermScreen {
         }
     }
 
+    /// Blank the wide characters that moving the cells of RECT cuts in half.
+    fn blank_cut_characters(&mut self, rect: VTermRect, rightward: c_int) {
+        let mut edges = [rect.start_col, rect.end_col, -1];
+        if rightward > 0 {
+            edges[2] = rect.start_col + rightward;
+        } else if rightward < 0 {
+            edges[2] = rect.end_col + rightward;
+        }
+        for row in rect.start_row..rect.end_row {
+            for edge in edges {
+                let is_half = |screen: &Self, col: c_int| {
+                    screen.get_cell_internal(row, col).is_some_and(|c| c.chars[0] == u32::MAX)
+                };
+                if edge <= 0 || edge >= self.cols || !is_half(self, edge) {
+                    continue;
+                }
+                let (mut start, mut end) = (edge - 1, edge + 1);
+                while start > 0 && is_half(self, start) {
+                    start -= 1;
+                }
+                while end < self.cols && is_half(self, end) {
+                    end += 1;
+                }
+                for col in start..end {
+                    if let Some(cell) = self.get_cell_internal_mut(row, col) {
+                        cell.chars[0] = 0;
+                    }
+                }
+                // What is outside of RECT does not count as moved.
+                self.damage_rect(VTermRect {
+                    start_row: row,
+                    end_row: row + 1,
+                    start_col: start,
+                    end_col: end,
+                });
+            }
+        }
+    }
+
     fn scroll_rect_internal(&mut self, rect: VTermRect, downward: c_int, rightward: c_int) {
         if downward == 0 && rightward == 0 {
             return;
@@ -1278,6 +1317,10 @@ impl VTermScreen {
                     }
                 }
             }
+        }
+
+        if rightward != 0 || rect.start_col > 0 || rect.end_col < self.cols {
+            self.blank_cut_characters(rect, rightward);
         }
 
         if self.damage_merge != VTermDamageSize::Scroll {

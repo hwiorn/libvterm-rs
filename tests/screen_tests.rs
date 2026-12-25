@@ -1025,3 +1025,31 @@ fn test_wide_characters_at_margins_are_not_cut() {
         }
     }
 }
+
+#[test]
+fn test_selective_erase_keeps_or_blanks_whole_characters() {
+    let row = |bytes: &[u8]| -> String {
+        let mut h = ScreenTestHarness::new();
+        h.reset();
+        h.push(bytes);
+        (0..8)
+            .map(|col| match h.get_cell(0, col).chars[0] {
+                0 => '.',
+                u32::MAX => '>',
+                c => char::from_u32(c).unwrap(),
+            })
+            .collect()
+    };
+    let with = |end: &str| row(format!("\u{d55c}\u{ae00}ab{end}").as_bytes());
+    // To the end, to the start, and all, with the cursor in the second character.
+    assert_eq!(with("\x1b[1;4H\x1b[?K"), "\u{d55c}>......");
+    assert_eq!(with("\x1b[1;3H\x1b[?1K"), "....ab..");
+    assert_eq!(with("\x1b[?2K"), "........");
+    // Protected characters stay whole, wherever the erased part ends.
+    let protected = |end: &str| {
+        row(format!("\x1b[1\"q\u{d55c}\x1b[0\"q\u{ae00}ab{end}").as_bytes())
+    };
+    assert_eq!(protected("\x1b[?2K"), "\u{d55c}>......");
+    assert_eq!(protected("\x1b[1;2H\x1b[?K"), "\u{d55c}>......");
+    assert_eq!(protected("\x1b[1;1H\x1b[?1K"), "\u{d55c}>\u{ae00}>ab..");
+}

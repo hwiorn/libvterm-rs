@@ -1394,12 +1394,28 @@ impl VTermScreen {
         if let Some(buffer) = self.buffers[self.buffer_idx].as_mut() {
             if selective {
                 for row in start_row..end_row {
-                    for col in start_col..end_col {
-                        let cell = buffer.get_mut(row, col);
-                        if !cell.pen.protected_cell() {
-                            cell.chars[0] = 0;
-                            cell.pen = erase_pen;
+                    // Wide characters go or stay as a whole, as their first cell says.
+                    let is_rest = |buffer: &ScreenBuffer, col: usize| {
+                        col < self.cols as usize && buffer.get(row, col).chars[0] == u32::MAX
+                    };
+                    let mut col = start_col;
+                    while col > 0 && is_rest(buffer, col) {
+                        col -= 1;
+                    }
+                    while col < end_col {
+                        let mut next = col + 1;
+                        while is_rest(buffer, next) {
+                            next += 1;
                         }
+                        let erased = !buffer.get(row, col).pen.protected_cell();
+                        for col in (col..next).filter(|_| erased) {
+                            let cell = buffer.get_mut(row, col);
+                            cell.chars[0] = 0;
+                            if (start_col..end_col).contains(&col) {
+                                cell.pen = erase_pen;
+                            }
+                        }
+                        col = next;
                     }
                 }
             } else if is_full_width {

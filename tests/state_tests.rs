@@ -1700,3 +1700,20 @@ fn test_state_dbl_wh_double_height_bottom() {
     assert_eq!(putglyph_events.len(), 10);
     assert_eq!(h.cursor(), VTermPos { row: 1, col: 5 });
 }
+
+#[test]
+fn test_next_and_previous_line_stop_at_the_margins() {
+    let mut h = StateTestHarness::new();
+    h.reset();
+    let mut row = |bytes: &[u8]| {
+        h.push(bytes);
+        let pos = h.cursor();
+        (pos.row, pos.col)
+    };
+    // Rows 2 to 4 scroll.
+    assert_eq!(row(b"\x1b[2;4r\x1b[3;4H\x1b[9E"), (3, 0));
+    assert_eq!(row(b"\x1b[3;4H\x1b[9F"), (1, 0));
+    // Outside of them only the screen ends the way.
+    assert_eq!(row(b"\x1b[6;4H\x1b[99E"), (24, 0));
+    assert_eq!(row(b"\x1b[1;4H\x1b[9F"), (0, 0));
+}

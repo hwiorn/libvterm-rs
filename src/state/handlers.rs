@@ -1333,8 +1333,8 @@ fn dec_special_graphics(b: u8) -> u32 {
                     self.scroll(rect, 0, -(count as c_int));
                 }
             }
-            0x41 => {
-                // CUU - Cursor Up (stops at scrollregion_top if cursor started inside margins)
+            0x41 | 0x46 => {
+                // CUU - Cursor Up, CPL - Cursor Previous Line (stops at scrollregion_top if cursor started inside margins)
                 let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
                 let top = self.scrollregion_top;
                 if self.pos.row >= top {
@@ -1342,16 +1342,22 @@ fn dec_special_graphics(b: u8) -> u32 {
                 } else {
                     self.pos.row = (self.pos.row - count as c_int).max(0);
                 }
+                if command == 0x46 {
+                    self.pos.col = 0;
+                }
                 self.at_phantom = false;
             }
-            0x42 => {
-                // CUD - Cursor Down (stops at scrollregion_bottom - 1 if cursor started inside margins)
+            0x42 | 0x45 => {
+                // CUD - Cursor Down, CNL - Cursor Next Line (stops at scrollregion_bottom - 1 if cursor started inside margins)
                 let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
                 let bottom = self.scrollregion_bottom();
                 if self.pos.row < bottom {
                     self.pos.row = (self.pos.row + count as c_int).min(bottom - 1);
                 } else {
                     self.pos.row = (self.pos.row + count as c_int).min(self.rows - 1);
+                }
+                if command == 0x45 {
+                    self.pos.col = 0;
                 }
                 self.at_phantom = false;
             }
@@ -1365,20 +1371,6 @@ fn dec_special_graphics(b: u8) -> u32 {
                 // CUB - Cursor Back
                 let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
                 self.pos.col -= count as c_int;
-                self.at_phantom = false;
-            }
-            0x45 => {
-                // CNL - Cursor Next Line
-                let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
-                self.pos.col = 0;
-                self.pos.row += count as c_int;
-                self.at_phantom = false;
-            }
-            0x46 => {
-                // CPL - Cursor Previous Line
-                let count = csi_arg_count(args.first().copied().unwrap_or(CSI_ARG_MISSING));
-                self.pos.col = 0;
-                self.pos.row -= count as c_int;
                 self.at_phantom = false;
             }
             0x47 => {

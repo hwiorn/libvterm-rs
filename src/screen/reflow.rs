@@ -28,13 +28,13 @@ fn is_wide_tail(cell: Option<&ScreenCell>) -> bool {
 }
 
 /// Rewrap BUFFER, whose row R continues row R-1 if CONTINUES[R]. CURSOR is the
-/// row and column, the latter being the width while a wrap is pending. SHORT is a
-/// row whose line goes on although the row may not be filled.
+/// row and column, the latter being the width while a wrap is pending. LENGTHS
+/// are those of the first rows, which may not be filled although their lines go on.
 pub(super) fn reflow(
     buffer: &ScreenBuffer,
     continues: &[bool],
     cursor: (usize, usize),
-    short: Option<usize>,
+    lengths: &[usize],
     new_rows: usize,
     new_cols: usize,
 ) -> Reflowed {
@@ -63,8 +63,10 @@ pub(super) fn reflow(
                 cursor_at = Some(text.len() + cursor.1);
             }
             let cells = buffer.get_row(row);
-            let len = if row + 1 == end || short == Some(row) {
+            let len = if row + 1 == end {
                 cells.iter().rposition(|c| !is_blank(c)).map_or(0, |i| i + 1)
+            } else if let Some(&len) = lengths.get(row).filter(|&&len| len < buffer.cols) {
+                len
             } else if is_blank(&cells[buffer.cols - 1]) && is_wide_tail(buffer.get_row(row + 1).get(1))
             {
                 // Left free because the next character was too wide.

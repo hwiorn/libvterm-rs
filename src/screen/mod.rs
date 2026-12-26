@@ -510,6 +510,7 @@ pub struct VTermScreenCallbacks {
     /// Takes the newest line back to the screen. It returns 0 if there is none,
     /// 2 if the line goes on with the text of the line before, and else 1.
     /// During a resize it is asked for lines that are wrapped for the new width.
+    /// Cells after the end of the line have no character and the width 0.
     pub sb_popline: Option<unsafe extern "C" fn(c_int, *mut VTermScreenCell, *mut c_void) -> c_int>,
     pub sb_clear: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
 }
@@ -716,6 +717,15 @@ pub struct VTermScreen {
     sb_buffer: Vec<VTermScreenCell>,
 
     pen: ScreenPen,
+}
+
+/// A line that came back from the scrollback.
+struct PoppedLine {
+    cells: Vec<ScreenCell>,
+    /// The number of cells that belong to it.
+    len: usize,
+    /// Whether it goes on with the text of the line before.
+    continues: bool,
 }
 
 impl VTermScreen {
@@ -1076,9 +1086,8 @@ impl VTermScreen {
     }
 
     /// Take lines back from the scrollback, at most COUNT, for rows of COLS
-    /// columns. Return them, oldest first, and whether each continues the line
-    /// before.
-    fn pop_lines(&mut self, count: usize, cols: usize) -> Vec<(Vec<ScreenCell>, bool)> {
+    /// columns. Return them, oldest first.
+    fn pop_lines(&mut self, count: usize, cols: usize) -> Vec<PoppedLine> {
         let popline = self
             .callbacks
             .and_then(|callbacks| unsafe { (*callbacks).sb_popline });
@@ -1090,7 +1099,17 @@ impl VTermScreen {
                 if found == 0 {
                     break;
                 }
-                lines.push((cells.iter().map(Self::import_cell).collect(), found == 2));
+                let len = cells
+                    .iter()
+                    .rposition(|cell| cell.width != 0)
+                    .map_or(0, |last| (last + cells[last].width as usize).min(cols));
+                let mut row: Vec<_> = cells.iter().map(Self::import_cell).collect();
+                row[len..].fill(ScreenCell::default());
+                lines.push(PoppedLine {
+                    cells: row,
+                    len,
+                    continues: found == 2,
+                });
             }
         }
         lines.reverse();
@@ -1597,29 +1616,27 @@ impl VTermScreen {
             .map(|line| line.continuation != 0)
             .collect();
         let cursor = (fields.pos.row.max(0) as usize, fields.pos.col.max(0) as usize);
-        let mut new = reflow::reflow(buffer, &continues, cursor, None, new_rows, new_cols);
+        let mut new = reflow::reflow(buffer, &continues, cursor, &[], new_rows, new_cols);
 
         // Rows that were free before stay free, as after the screen was cleared.
         while new.full && new.rows.len() < new_rows {
-            let (mut rows, mut continues): (Vec<_>, Vec<_>) = self
-                .pop_lines(new_rows - new.rows.len(), new_cols)
-                .into_iter()
-                .unzip();
-            let count = rows.len();
-            if count == 0 {
+            let lines = self.pop_lines(new_rows - new.rows.len(), new_cols);
+            if lines.is_empty() {
                 break;
             }
-            // The start of a line that went on on the screen may not fill its row
-            // at this width. Joining the two can make room for another line.
-            let short = new.continues[0].then_some(count - 1);
-            rows.append(&mut new.rows);
-            continues.append(&mut new.continues);
-            let mut joined = ScreenBuffer::new(rows.len(), new_cols);
-            for (index, row) in rows.iter().enumerate() {
+            // A line that the old width cut in parts may not fill its rows. Joining
+            // the parts can make room for another line.
+            let mut joined = ScreenBuffer::new(lines.len() + new.rows.len(), new_cols);
+            let rows = lines.iter().map(|line| &line.cells).chain(&new.rows);
+            for (index, row) in rows.enumerate() {
                 joined.get_row_mut(index).copy_from_slice(row);
             }
-            let cursor = (new.cursor.0 + count, new.cursor.1);
-            new = reflow::reflow(&joined, &continues, cursor, short, new_rows, new_cols);
+            let continues: Vec<bool> = (lines.iter().map(|line| line.continues))
+                .chain(new.continues)
+                .collect();
+            let lengths: Vec<usize> = lines.iter().map(|line| line.len).collect();
+            let cursor = (new.cursor.0 + lines.len(), new.cursor.1);
+            new = reflow::reflow(&joined, &continues, cursor, &lengths, new_rows, new_cols);
         }
 
         let pushline = self

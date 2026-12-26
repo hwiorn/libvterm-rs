@@ -53,11 +53,12 @@ unsafe extern "C" fn pop_line(cols: c_int, cells: *mut VTermScreenCell, user: *m
     }
     let line = seen.history.pop().unwrap();
     seen.wrapped.pop();
-    cells.fill(VTermScreenCell { width: 1, ..Default::default() });
+    cells.fill(VTermScreenCell { width: 0, ..Default::default() });
     let mut col = 0;
     for c in line.chars() {
         cells[col].chars[0] = c as u32;
         cells[col].attrs.set_bold(true);
+        cells[col].width = 1;
         if c > '\u{1100}' {
             cells[col].width = 2;
             cells[col + 1].width = 0;
@@ -408,4 +409,17 @@ fn the_start_of_a_line_joins_its_rest_when_it_comes_back() {
     assert!(t.seen.history.is_empty());
     t.write("x");
     assert_eq!(t.rows()[4], "$ x");
+}
+
+#[test]
+fn a_line_in_parts_joins_when_it_comes_back() {
+    let mut t = Terminal::new(4, 10);
+    t.write("0123456789AB\r\nx\r\ny\r\nz");
+    assert_eq!(t.seen.history, ["0123456789"]);
+    // The start does not fill its row at the new width, and the rest follows it.
+    t.seen.widths = vec![14];
+    t.resize(3, 14);
+    assert_eq!(t.seen.history, ["0123456789", "AB"]);
+    t.resize(8, 14);
+    assert_eq!(t.rows(), ["0123456789AB", "x", "y", "z", "", "", "", ""]);
 }

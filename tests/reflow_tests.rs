@@ -10,6 +10,8 @@ struct Seen {
     history: Vec<String>,
     /// Whether each of them goes on in the next one.
     wrapped: Vec<bool>,
+    /// The width of the screen that each of them left.
+    widths: Vec<c_int>,
     cursor: VTermPos,
 }
 
@@ -37,8 +39,33 @@ unsafe extern "C" fn push_line(
     let line: String = cells.iter().map(cell_text).collect();
     seen.history.push(line.trim_end().to_string());
     let next = unsafe { vterm_state_get_lineinfo(seen.state, 0).as_ref() };
+    seen.widths.push(cols);
     seen.wrapped.push(next.is_some_and(|line| line.continuation != 0));
     1
+}
+
+unsafe extern "C" fn pop_line(cols: c_int, cells: *mut VTermScreenCell, user: *mut c_void) -> c_int {
+    let seen = unsafe { &mut *(user as *mut Seen) };
+    let cells = unsafe { std::slice::from_raw_parts_mut(cells, cols as usize) };
+    // This history is not wrapped again for other widths.
+    if seen.widths.pop_if(|width| *width == cols).is_none() {
+        return 0;
+    }
+    let line = seen.history.pop().unwrap();
+    seen.wrapped.pop();
+    cells.fill(VTermScreenCell { width: 1, ..Default::default() });
+    let mut col = 0;
+    for c in line.chars() {
+        cells[col].chars[0] = c as u32;
+        cells[col].attrs.set_bold(true);
+        if c > '\u{1100}' {
+            cells[col].width = 2;
+            cells[col + 1].width = 0;
+            col += 1;
+        }
+        col += 1;
+    }
+    if seen.wrapped.last() == Some(&true) { 2 } else { 1 }
 }
 
 unsafe extern "C" fn move_cursor(
@@ -59,7 +86,7 @@ static CALLBACKS: VTermScreenCallbacks = VTermScreenCallbacks {
     bell: None,
     resize: None,
     sb_pushline: Some(push_line),
-    sb_popline: None,
+    sb_popline: Some(pop_line),
     sb_clear: None,
 };
 
@@ -72,6 +99,7 @@ impl Terminal {
             state: vterm_obtain_state(vt),
             history: Vec::new(),
             wrapped: Vec::new(),
+            widths: Vec::new(),
             cursor: VTermPos::default(),
         });
         let user = seen.as_mut() as *mut Seen as *mut c_void;
@@ -310,4 +338,74 @@ fn full_reset_on_the_alternate_screen_clears_the_primary_one() {
     assert_eq!(t.rows(), ["new", "", ""]);
     t.write("\x1b[?1049hvim\x1b[?1049l");
     assert_eq!(t.rows(), ["new", "", ""]);
+}
+
+/// A screen of 4 rows and 8 columns that is full, with four lines above it.
+fn full() -> Terminal {
+    let mut t = Terminal::new(4, 8);
+    t.write("l0\r\n\u{d55c}1\r\nl2-wraps-\r\nl4\r\nl5\r\nl6\r\n$ ");
+    assert_eq!(t.seen.history, ["l0", "\u{d55c}1", "l2-wraps", "-"]);
+    t
+}
+
+#[test]
+fn a_full_screen_that_grows_takes_lines_back() {
+    let mut t = full();
+    t.resize(7, 8);
+    assert_eq!(t.rows(), ["\u{d55c}1", "l2-wraps", "-", "l4", "l5", "l6", "$"]);
+    assert_eq!(t.seen.history, ["l0"]);
+    t.write("x");
+    assert_eq!(t.rows()[6], "$ x");
+    let mut cell = VTermScreenCell::default();
+    vterm_screen_get_cell(t.screen, VTermPos { row: 0, col: 0 }, &mut cell);
+    assert_eq!((i32::from(cell.width), i32::from(cell.attrs.bold())), (2, 1));
+    // The rows know where a line goes on.
+    t.resize(7, 10);
+    assert_eq!(t.rows()[..3], ["\u{d55c}1", "l2-wraps-", "l4"]);
+}
+
+#[test]
+fn there_can_be_fewer_lines_than_new_rows() {
+    let mut t = full();
+    t.resize(12, 8);
+    assert_eq!(t.rows()[..8], ["l0", "\u{d55c}1", "l2-wraps", "-", "l4", "l5", "l6", "$"]);
+    assert_eq!(t.rows()[8..], ["", "", "", ""]);
+    assert!(t.seen.history.is_empty());
+}
+
+#[test]
+fn a_screen_with_free_rows_takes_no_lines() {
+    let mut t = full();
+    t.write("\x1b[H\x1b[2J$ ").resize(7, 8);
+    assert_eq!(t.rows(), ["$", "", "", "", "", "", ""]);
+    assert_eq!(t.seen.history.len(), 4);
+}
+
+#[test]
+fn a_smaller_and_larger_screen_is_the_same_again() {
+    let mut t = full();
+    let before = t.rows();
+    t.resize(2, 8).resize(4, 8);
+    assert_eq!(t.rows(), before);
+    assert_eq!(t.seen.history.len(), 4);
+    // Also behind another screen.
+    t.write("\x1b[?1049h").resize(2, 8).resize(4, 8).write("\x1b[?1049l");
+    assert_eq!(t.rows(), before);
+    t.write("x");
+    assert_eq!(t.rows()[3], "$ x");
+}
+
+#[test]
+fn the_start_of_a_line_joins_its_rest_when_it_comes_back() {
+    let mut t = Terminal::new(4, 8);
+    t.write("a\r\nabcdefghij\r\nb\r\nc\r\n$ ");
+    assert_eq!(t.seen.history, ["a", "abcdefgh"]);
+    // The owner of the history wraps it for the new width, where the start of
+    // the line does not fill its row.
+    t.seen.widths = vec![12, 12];
+    t.resize(4, 12).resize(6, 12);
+    assert_eq!(t.rows(), ["a", "abcdefghij", "b", "c", "$", ""]);
+    assert!(t.seen.history.is_empty());
+    t.write("x");
+    assert_eq!(t.rows()[4], "$ x");
 }
